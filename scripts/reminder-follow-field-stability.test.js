@@ -133,40 +133,27 @@ assert.doesNotMatch(dialogBlock, /!canFollow[\s\S]*?repeatMode\s*=\s*REMINDER_RE
 assert.match(dialogBlock, /nameInput\.readOnly = follow/, 'follow mode must not maintain a second editable task title');
 assert.match(dialogBlock, /__saveReminderDraft\(/, 'dialog saves must use the shared reminder save coordinator');
 assert.match(source, /const __saveReminderDraft[\s\S]*?__applyFollowTaskReminderDraft\([\s\S]*?saveBlockReminder\(/, 'the save coordinator must update canonical task fields before reminder persistence');
+const followDraftStart = source.indexOf('const __applyFollowTaskReminderDraft =');
+const followDraftEnd = source.indexOf('const __clearFollowTaskReminderDraft =', followDraftStart);
+const followDraftBlock = source.slice(followDraftStart, followDraftEnd);
+assert.match(followDraftBlock, /repeatScope/);
+assert.doesNotMatch(followDraftBlock, /shiftStartDate/, 'the reminder bridge must not request a start-date shift');
+assert.match(dialogBlock, /followDateScope/);
 assert.match(source, /b\.markdown[\s\S]*?blockMarkdown: block\.markdown/, 'reminder queries must provide markdown for parent-only title extraction');
 
-const contextPatchStart = source.indexOf('const __buildFollowTaskReminderContextPatch =');
-const contextPatchEnd = source.indexOf('\n    async function __refreshReminderAfterTaskContextChanged', contextPatchStart);
-assert.ok(contextPatchStart >= 0 && contextPatchEnd > contextPatchStart, 'follow reminder task context patch builder must remain extractable');
-vm.runInContext(`${source.slice(contextPatchStart, contextPatchEnd)}\nthis.buildTaskContextPatch = __buildFollowTaskReminderContextPatch;`, context);
-const oldDueReminder = {
-    repeatMode: 'followTaskRepeat',
-    startDate: '2026-11-25',
-    taskStartDate: '2026-11-24',
-    taskCompletionTime: '2026-11-25',
-    taskRepeatRule: null,
-    taskRepeatState: null,
-};
-const dueDatePatch = context.buildTaskContextPatch(oldDueReminder, {
-    taskStartDate: '2026-11-24',
-    taskCompletionTime: '2026-11-26',
-    taskRepeatRule: null,
-    taskRepeatState: {},
-});
-assert.equal(dueDatePatch.startDate, '2026-11-26', 'a follow reminder snapshot must move with the task deadline');
-assert.equal(dueDatePatch.taskCompletionTime, '2026-11-26');
-assert.equal(context.buildTaskContextPatch({ ...oldDueReminder, ...dueDatePatch }, {
-    taskStartDate: '2026-11-24',
-    taskCompletionTime: '2026-11-26',
-    taskRepeatRule: null,
-    taskRepeatState: {},
-}), null, 'an already current follow reminder must not be rewritten again');
-
+const projected = sanitizeContext.sanitizeReminder({
+    repeatMode: 'followTaskRepeat', startDate: '2026-11-25', taskCompletionTime: '2026-11-25',
+}, { blockId: 'host-1', taskCompletionTime: '2026-11-26' });
+assert.equal(projected.taskCompletionTime, '2026-11-26', 'the current host date overrides the old snapshot');
+const cleared = sanitizeContext.sanitizeReminder(projected, { taskCompletionTime: '' });
+assert.equal(cleared.taskCompletionTime, '');
+assert.equal(cleared.taskScheduleFromHost, true, 'an explicitly cleared date cannot fall back to a stale snapshot');
 const refreshContextStart = source.indexOf('async function __refreshReminderAfterTaskContextChanged');
-const refreshContextEnd = source.indexOf('\n    // 手动触发检查', refreshContextStart);
+const refreshContextEnd = source.indexOf('async function manualCheckReminders', refreshContextStart);
 const refreshContextSource = source.slice(refreshContextStart, refreshContextEnd);
-assert.match(refreshContextSource, /__buildFollowTaskReminderContextPatch[\s\S]*saveBlockReminder\(/,
-    'task context changes must persist a stale follow reminder snapshot');
+assert.match(refreshContextSource, /__readReminderForDevice\(id, \{ resolveTarget: true \}\)/);
+assert.doesNotMatch(refreshContextSource, /saveBlockReminder|persistReminderAttrsAndVerify/,
+    'task context refresh must never write a follow reminder snapshot back');
 assert.match(refreshContextSource, /refreshReminderDockPanel\(options\?\.forceRefresh !== false\)/,
     'task context changes must force the Dock to render the authoritative follow date');
 

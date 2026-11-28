@@ -109,8 +109,9 @@ assert.match(dockDeleteBlock, /deleteBlockReminder\(/);
 assert.match(source, /__openReminderDockActionMenu\(refs\.moreBtn,[\s\S]*删除提醒/,
     'dock deletion must remain available from the overflow menu');
 
-const editDeleteStart = source.indexOf("deleteBtn.textContent = '删除提醒';");
-const editDeleteEnd = source.indexOf('\n        const saveBtn =', editDeleteStart);
+const editDeleteStart = source.indexOf('deleteBtn.onclick = async () => {', source.indexOf('function showReminderDialog'));
+const editDeleteEnd = source.indexOf('\n        let reminderSaveRunning', editDeleteStart);
+assert.ok(editDeleteStart >= 0 && editDeleteEnd > editDeleteStart, 'the reminder editor delete handler must remain extractable');
 const editDeleteBlock = source.slice(editDeleteStart, editDeleteEnd);
 assert.match(editDeleteBlock, /__chooseReminderDeleteScope\(existingReminder/,
     'the reminder editor delete button must ask for recurring deletion scope');

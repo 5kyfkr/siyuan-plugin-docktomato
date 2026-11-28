@@ -115,6 +115,11 @@ assert.match(queryBlock, /seenReminderRows/, 'duplicate SQL rows from the same a
 assert.doesNotMatch(queryBlock, /seenReminderIds\.has\(canonicalId\)/,
     'distinct reminder rows must not be merged solely because they resolve to the same canonical host');
 
+const scheduleSyncStart = source.indexOf('async function __syncAllReminderDeviceSchedules');
+const scheduleSyncEnd = source.indexOf('let __reminderSyncEndScheduleReconcileBound', scheduleSyncStart);
+const scheduleSyncBlock = source.slice(scheduleSyncStart, scheduleSyncEnd);
+assert.match(scheduleSyncBlock, /skipDamagedRows:\s*true/, 'bulk schedule reconciliation must isolate malformed reminder rows');
+
 const migrationStart = source.indexOf('async function ensureTomatoTaskAttrsMigrated');
 const migrationEnd = source.indexOf('\n    async function readCanonicalTomatoTaskAttrs', migrationStart);
 assert.ok(migrationStart >= 0 && migrationEnd > migrationStart, 'legacy task attribute migration must remain extractable');
@@ -192,11 +197,14 @@ const kernelBlock = source.slice(kernelStart, kernelEnd);
         flushReminderTransaction: async () => true,
         escapeSqlString: value => String(value || '').replace(/'/g, "''"),
         __isCompletedReminderTaskBlockRow: () => false,
+        __loadReminderDeleteIndex: async () => new Set(),
+        __reminderDeleteKey: id => id,
+        __readReminderOccurrenceProjection: async reminder => reminder,
         __sanitizeReminderData: (data, meta) => ({ ...data, blockId: meta.blockId }),
         resolveTomatoTaskTarget: async id => id === 'legacy-list'
             ? { kind: 'task', context: { taskId: 'task-a', attrHostId: 'task-a' } }
             : { kind: 'block' },
-        resolveReminderBlockAttrContext: async () => ({ reminderBlockId: 'task-a' }),
+        getReminderAttrsForWrite: async () => ({}),
         readReminderFromResolvedContext: async () => ({
             blockId: 'task-a',
             blockName: '同日任务 A',
@@ -243,6 +251,21 @@ const kernelBlock = source.slice(kernelStart, kernelEnd);
     const migratedReminders = await queryContext.queryReminders();
     assert.deepEqual(Array.from(migratedReminders, reminder => reminder.blockId), ['task-a', 'task-b'],
         'a legacy list mirror must not duplicate its canonical task reminder');
+
+    const damagedReminderId = '20260711124512-35n7dxi';
+    queryContext.postJSON = async () => ({ ok: true, data: { code: 0, data: [
+        directRows[0],
+        { id: damagedReminderId, type: 'i', content: '', markdown: '', root_id: 'doc-1', reminder_data: '{"completedOccurrences":[x]}' },
+    ] } });
+    await assert.rejects(queryContext.queryReminders(false, { requireSnapshot: true }), /20260711124512-35n7dxi/,
+        'strict reminder reads must keep failing closed by default');
+    await assert.rejects(queryContext.queryReminders(false, { requireSnapshot: true, skipDamagedRows: true, throwOnError: true }), /20260711124512-35n7dxi/,
+        'an explicit throwOnError caller must remain strict');
+    const validReminders = await queryContext.queryReminders(false, {
+        requireSnapshot: true, skipDamagedRows: true,
+    });
+    assert.deepEqual(Array.from(validReminders, reminder => reminder.blockId), ['task-a'],
+        'bulk reconciliation can continue with valid rows instead of aborting for one malformed reminder');
 })().catch((error) => {
     process.nextTick(() => { throw error; });
 });

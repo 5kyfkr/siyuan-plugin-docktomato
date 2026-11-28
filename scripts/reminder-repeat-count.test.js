@@ -173,4 +173,13 @@ for (const [fields, after, expected] of [
 const singleCheckin = { ...followMonthly, times: ['09:00'], taskRepeatRule: { enabled: true, trigger: 'checkin', type: 'weekly', every: 1, weekdays: [3, 5], anchorDate: '2026-09-28', maxOccurrences: 1 } };
 assert.equal(normalizeDateKey(context.__test.getNextReminderDateTime(singleCheckin, new Date('2026-09-28T10:00:00'))), '2026-09-30');
 assert.equal(context.__test.getNextReminderDateTime(singleCheckin, new Date('2026-09-30T10:00:00')), null, 'limits count scheduled days, not completed check-ins');
+
+// Every-N-days reminders count calendar days, so a DST change must not shift the series.
+// Kept last: the time zone override applies to the rest of the process.
+process.env.TZ = 'America/New_York';
+const everyThreeDays = { enabled: true, interval: 'daily', every: 3, times: ['09:00'], startDate: '2026-03-01' };
+for (const [day, expected] of [['2026-03-07', '2026-03-07'], ['2026-03-09', '2026-03-10'], ['2026-03-10', '2026-03-10'], ['2026-03-11', '2026-03-13']]) {
+    assert.equal(normalizeDateKey(context.__test.getNextReminderDateTime(everyThreeDays, new Date(`${day}T08:00:00`))), expected, `daily interval across DST from ${day}`);
+}
+assert.equal(normalizeDateKey(context.getLastMonthly(everyThreeDays, new Date('2026-03-12T08:00:00'))), '2026-03-10', 'last due occurrence across DST');
 console.log('reminder repeat count tests passed');

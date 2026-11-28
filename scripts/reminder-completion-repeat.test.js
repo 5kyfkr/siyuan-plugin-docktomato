@@ -68,8 +68,57 @@ const harness = (initial = base) => {
         ['const __canUndoReminderCompletionEntry =', 'const isRemindersGloballyEnabled ='],
     ]) vm.runInContext(between(first, last), context);
     vm.runInContext('const __monthRepeatCore = __createMonthRepeatCore(); this.sanitize = __sanitizeReminderData; this.api = { mark: __markReminderOccurrenceCompleted, undo: __unmarkReminderOccurrenceCompleted, remove: __deleteReminderOccurrence, next: getNextReminderDateTime, last: __getLastDueReminderDateTime, current: __getReminderCompletionDateKey, parse: __parseReminderTaskRepeatRule, countEnd: __getReminderCountEndDate, reconcileDraft: __reconcileReminderCompletionDraft };', context);
-    return { api: context.api, get record() { return stored; }, get saves() { return saves; }, set failSave(value) { failSave = value; }, set sync(value) { sync = value; }, sanitize: context.sanitize };
+    return { context, api: context.api, get record() { return stored; }, get saves() { return saves; }, set failSave(value) { failSave = value; }, set sync(value) { sync = value; }, sanitize: context.sanitize };
 };
+
+function journalDevice(files, initial = base, { encrypted = false } = {}) {
+    let raw = clone(initial);
+    let attrWrites = 0;
+    let scans = 0;
+    let failWrite = false;
+    const cached = new Map();
+    const ctx = harness().context;
+    const attrs = () => ({ 'custom-tomato-reminder': JSON.stringify(raw) });
+    Object.assign(ctx, {
+        PLUGIN_STORAGE_DIR: '/test', SYNC_DEVICE_ID: 'test-device', __tomatoFileTextCache: cached,
+        Logger: { warn() {}, error() {} }, __tt: key => key,
+        __tomatoReadDir: async dir => {
+            scans++;
+            return [...files.keys()].filter(path => path.startsWith(`${dir}/`)).map(path => ({ name: path.slice(dir.length + 1) }));
+        },
+        __tomatoGetFileText: async path => ({ exists: files.has(path), missing: !files.has(path), text: files.get(path) }),
+        __tomatoPutFileText: async (path, text) => { if (failWrite) return false; files.set(path, text); return true; },
+        __tomatoDestroyed: false, flushReminderTransaction: async () => true,
+        __getReminderTaskContext: async () => ({}),
+        resolveReminderBlockAttrContext: async id => ({ reminderBlockId: id, attrs: attrs() }),
+        withTomatoAttrWriteLock: (_id, run) => run(),
+        getReminderAttrsForWrite: async () => attrs(),
+        persistReminderAttrsAndVerify: async (_resolved, data) => { attrWrites++; raw = JSON.parse(data['custom-tomato-reminder']); return true; },
+        queryTomatoKernelRows: async () => [{ box: 'notebook' }],
+        escapeSqlString: value => value, __getTaskCompletionTimeAttrKeys: () => ['due'],
+        TASK_START_DATE_ATTR: 'start', TASK_REPEAT_RULE_ATTR: 'rule', TASK_REPEAT_STATE_ATTR: 'state',
+        postJSON: async url => ({ ok: true, data: { code: 0, data: url === '/api/notebook/lsNotebooks'
+            ? { notebooks: [{ id: 'notebook', encrypted }] }
+            : url === '/api/query/sql' ? [{ id: base.blockId, type: 'p', reminder_data: JSON.stringify(raw) }] : null } }),
+        dispatchTomatoTaskAttrUpdated() {}, __scheduleReminderSiyuanSync() {}, __invalidateReminderDockCache() {},
+    });
+    for (const [first, last] of [
+        ['const REMINDER_HISTORY_CLEANUP_FILE =', 'const __getReminderNotificationTitle ='],
+        ['function stableWechatReminderHash(', 'function formatWechatReminderTimed('],
+        ['const __getReminderScheduleSignature =', 'const __normalizeSemanticText ='],
+        ['async function readReminderFromResolvedContext(', 'globalThis.__tomatoTimer ='],
+        ['async function saveBlockReminder(', 'const __getReminderDockMeta ='],
+    ]) vm.runInContext(between(first, last), ctx);
+    return {
+        ...ctx.api, raw: () => clone(raw), replace: value => { raw = clone(value); }, writes: () => attrWrites,
+        scans: () => scans, cleanup: () => ctx.__cleanupReminderHistory(),
+        fail: () => { failWrite = true; },
+        allowWrites: () => { failWrite = false; },
+        read: () => ctx.getBlockReminder(base.blockId),
+        list: () => ctx.queryAllReminderBlocks(false, { requireSnapshot: true, refreshDeletions: true }),
+        save: value => ctx.saveBlockReminder(base.blockId, value),
+    };
+}
 
 async function run() {
     let test = harness();
@@ -166,4 +215,106 @@ async function run() {
     }
     console.log('standalone reminder completion repeat tests passed');
 }
-run().catch(error => { console.error(error); process.exitCode = 1; });
+
+async function runJournalTests() {
+    clock = new ClockDate('2026-09-11T12:00:00').getTime();
+    const firstFiles = new Map(), secondFiles = new Map();
+    const first = journalDevice(firstFiles), second = journalDevice(secondFiles);
+    const { blockId: id, startDate: day } = base;
+    assert.equal(await first.mark(id, day, '09:00'), true);
+    assert.equal(await second.mark(id, day, '18:00'), true);
+    for (const [key, value] of firstFiles) secondFiles.set(key, value);
+    for (const [key, value] of secondFiles) firstFiles.set(key, value);
+    for (const device of [first, second]) {
+        const [reminder] = await device.list();
+        assert.equal(reminder.completedOccurrences.length, 2);
+        assert.equal(reminder.repeatState.occurrenceCount, 2);
+        assert.equal(reminder.repeatState.lastInstanceDue, '2026-10-11');
+        assert.equal((await device.read()).repeatState.occurrenceCount, 2);
+        assert.deepEqual(device.raw(), base, 'local mutations and sync replay must not write the document');
+        assert.equal(device.writes(), 0);
+    }
+    assert.equal(await first.undo(id, day, '09:00', { occurrenceNumber: 1 }), true);
+    const [undone] = await journalDevice(firstFiles).list();
+    assert.equal(undone.completedOccurrences.length, 1);
+    assert.equal(undone.repeatState.occurrenceCount, 1);
+    assert.equal(first.current(undone), day);
+    assert.equal(await first.save({ note: 'renamed' }), true);
+    assert.equal(first.raw().completedOccurrences.length, 0, 'a note edit must not fold journaled changes into the baseline');
+    assert.equal((await first.read()).completedOccurrences.length, 1);
+
+    const calendar = { ...base, trigger: 'due', interval: 'daily' };
+    const calendarFiles = new Map(), calendarDevice = journalDevice(calendarFiles, calendar);
+    assert.equal(await calendarDevice.mark(id, day, '09:00'), true);
+    assert.equal(await calendarDevice.remove(id, day, '18:00'), true);
+    assert.equal(await calendarDevice.undo(id, day, '09:00'), true);
+    const reduced = (await journalDevice(calendarFiles, calendar).list())[0];
+    assert.equal(reduced.completedOccurrences.length, 0);
+    assert.equal(reduced.excludedOccurrences[0].time, '18:00');
+    assert.equal((await journalDevice(calendarFiles, { ...calendar, reminderGeneration: 'replacement' }).list())[0].excludedOccurrences.length, 0);
+    assert.equal(await calendarDevice.save({ times: ['10:00'] }), true);
+    const revised = { ...calendarDevice.raw(), excludedOccurrences: [] };
+    assert.equal((await journalDevice(calendarFiles, revised).list())[0].excludedOccurrences.length, 0);
+    calendarFiles.set(`/test/reminder-deletions-v1/${id}--legacy.json`, '{"deleted":true}');
+    assert.equal((await journalDevice(calendarFiles, calendar).list()).length, 0);
+
+    const skip = journalDevice(new Map());
+    assert.equal(await skip.remove(id, day, '09:00'), true);
+    assert.equal(await skip.remove(id, day, '18:00'), true);
+    assert.equal(skip.current(await skip.read()), '2026-07-08', 'skipping all times advances from the scheduled day without crediting a completion');
+    const once = { ...calendar, interval: 'once', times: ['09:00'] };
+    const onceFiles = new Map(), onceDevice = journalDevice(onceFiles, once);
+    assert.equal(await onceDevice.mark(id, day, '09:00'), true);
+    assert.equal((await journalDevice(onceFiles, once).list())[0].completedOccurrences.length, 1);
+    const oldFile = [...onceFiles.keys()][0];
+    const oldMarker = `/test/reminder-deletions-v1/${id}--older.json`;
+    onceFiles.set(oldMarker, JSON.stringify({ deleted: true, at: clock }));
+    const retention = '/test/reminder-history-retention-v1.json';
+    const cutoffMarker = `/test/reminder-deletions-v1/${id}--at-cutoff.json`;
+    onceFiles.set(cutoffMarker, JSON.stringify({ deleted: true, at: Date.parse('2027-01-01T00:00:00+08:00') }));
+    const nextCleanup = Date.parse('2028-01-01T00:00:00+08:00');
+    clock = nextCleanup - 1;
+    await onceDevice.cleanup();
+    assert.equal((await onceDevice.list())[0].completedOccurrences.length, 1);
+    assert.equal(JSON.parse(onceFiles.get(retention)).year, 2027);
+    assert.equal(JSON.parse(onceFiles.get(oldMarker)).deleted, true, 'the January window has not opened');
+    clock = nextCleanup;
+    assert.equal((await onceDevice.list())[0].completedOccurrences.length, 1, 'normal reads never perform annual maintenance');
+    onceDevice.fail();
+    await onceDevice.cleanup();
+    assert.equal((await onceDevice.list())[0].completedOccurrences.length, 1, 'a failed checkpoint write preserves the old replay data');
+    assert.notEqual(onceFiles.get(oldFile), '{}');
+    assert.equal(JSON.parse(onceFiles.get(retention)).year, 2027, 'failed cleanup does not complete the new year');
+    onceDevice.allowWrites();
+    await onceDevice.cleanup();
+    assert.equal((await onceDevice.list())[0].completedOccurrences.length, 0);
+    assert.equal(onceFiles.get(oldFile), '{}', 'the old operation is cleared in place');
+    assert.equal(onceFiles.get(oldMarker), '{}', 'an expired deletion marker is cleared in place');
+    assert.equal(JSON.parse(onceFiles.get(cutoffMarker)).deleted, true, 'a marker dated exactly at the cutoff is retained');
+    assert.equal(JSON.parse(onceFiles.get(retention)).year, 2028);
+    const restarted = journalDevice(onceFiles, once);
+    await restarted.cleanup();
+    assert.equal(restarted.scans(), 0, 'the persisted completion marker skips subsequent scans');
+    const [stillDone] = await restarted.list();
+    assert.equal(stillDone.excludedOccurrences[0].time, '09:00', 'the old one-off reminder cannot be scheduled again');
+    const latestShow = journalDevice(secondFiles);
+    await latestShow.cleanup();
+    const [nextCycle] = await latestShow.list();
+    assert.equal(nextCycle.repeatState.occurrenceCount, 2, 'pruning old operations preserves the current cycle');
+    assert.equal(nextCycle.completedOccurrences.length, 0);
+    assert.equal((await journalDevice(secondFiles).read()).repeatState.lastInstanceDue, '2026-10-11');
+    assert.equal(latestShow.writes(), 0, 'retention does not edit the note');
+    assert.equal(await latestShow.mark(id, '2026-10-11', '09:00'), true, 'new operations remain usable after retention');
+    assert.equal((await journalDevice(secondFiles).read()).completedOccurrences.length, 1);
+    const failed = journalDevice(new Map(), once);
+    failed.fail();
+    assert.equal(await failed.mark(id, day, '09:00'), false);
+    assert.equal(failed.writes(), 0, 'a failed journal must not quietly fall back to a competing document write');
+    const privateFiles = new Map(), privateDevice = journalDevice(privateFiles, once, { encrypted: true });
+    assert.equal(await privateDevice.mark(id, day, '09:00'), true);
+    assert.equal(privateDevice.writes(), 1);
+    assert.equal(privateFiles.size, 0);
+    console.log('standalone reminder sync, skip, retention and privacy tests passed');
+}
+
+run().then(runJournalTests).catch(error => { console.error(error); process.exitCode = 1; });

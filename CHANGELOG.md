@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.4.6更新内容
+
+- **新增循环任务提醒延期选项**
+  - 搭配任务管理器 3.5.9，在「跟随任务」提醒中修改循环任务的截止日时，可选择「仅延期本次」或「本次及后续循环一起延期」。
+- 优化提醒编辑弹窗，按循环模式显示相关选项，并在没有下次提醒时给出提示。
+- 优化提醒刷新，使用最新任务日期，减少移动端旧通知残留和重复预约。
+- 改善未加密笔记本中独立提醒完成、撤销、跳过和删除后的多端同步，每年自动整理过旧的提醒操作记录。
+- 修复农历小月和闰月的提醒排期，以及跨夏令时的日循环日期。
+- 修复文档树右键菜单的子菜单箭头对齐问题。
+
+### English
+
+- **New postponement options for recurring tasks**
+  - With Task Horizon 3.5.9, change a recurring task’s due date in a **Follow task** reminder and choose **This occurrence only** or **This and future occurrences**.
+- Improved the reminder editor to show options for the selected repeat mode and warn when there is no upcoming reminder.
+- Improved reminder refresh to use current task dates and reduce stale or duplicate mobile notifications.
+- Improved cross-device syncing of standalone reminder completions, undos, skips, and deletions in unencrypted notebooks. Old reminder activity records are cleaned up annually.
+- Fixed lunar reminder scheduling in short and leap months, and daily reminder dates across daylight saving time changes.
+- Fixed submenu arrow alignment in the document tree context menu.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.4.5更新内容
 
 - **优化：番茄钟提醒保存**
@@ -19,9 +42,6 @@
 ### English
 
 - Improved: Task search now filters out completed tasks and shows up to 10 unfinished matches.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.4.3更新内容
 

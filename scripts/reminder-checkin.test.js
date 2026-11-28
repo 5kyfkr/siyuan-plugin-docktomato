@@ -86,7 +86,7 @@ assert.equal(freshReminder.completedOccurrences[0].date, '2026-09-28', 'canonica
 const ui = vm.createContext({ repeatMode: 'followTaskRepeat', REMINDER_REPEAT_MODE_FOLLOW_TASK: 'followTaskRepeat',
     taskContext: { taskRepeatRule: reminder.taskRepeatRule }, dateInput: { value: '2026-01-01' }, dateLabel: {},
     monthDayAnchorKey: '', selectedCalendarMode: 'solar', syncMonthlyModeVisibility() {} });
-vm.runInContext(between('        const syncDateLabel = () => {', '\n        syncDateLabel();') + '\nthis.sync = syncDateLabel;', ui);
+vm.runInContext(between('        const syncDateLabel = () => {', '\n        };') + '\n        };\nthis.sync = syncDateLabel;', ui);
 ui.sync(); assert.equal(ui.dateInput.disabled, true); assert.equal(ui.dateInput.value, '2026-09-28');
 ui.repeatMode = 'manual'; ui.sync(); assert.equal(ui.dateInput.disabled, false, 'independent reminders retain editable dates');
 

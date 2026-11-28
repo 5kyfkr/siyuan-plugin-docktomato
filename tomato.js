@@ -1419,6 +1419,7 @@
             if (Array.isArray(payload?.files)) return payload.files;
             if (Array.isArray(payload?.items)) return payload.items;
             if (Array.isArray(payload?.children)) return payload.children;
+            if (options.strict) throw new Error("Invalid directory response");
             return [];
         } catch (e) {
             if (options.strict) throw e;
@@ -7687,14 +7688,12 @@
             const modal = document.createElement('div');
             modal.className = 'tomy-mobile-confirm-modal';
             modal.innerHTML = `
-                <div class="tomy-mobile-confirm-dialog">
+                <div class="tomy-mobile-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="tomy-mobile-confirm-title"${message ? ' aria-describedby="tomy-mobile-confirm-message"' : ''}>
                     <div class="tomy-mobile-confirm-header">
-                        <h3 class="tomy-mobile-confirm-title">${escapeHtml(title)}</h3>
+                        <h3 id="tomy-mobile-confirm-title" class="tomy-mobile-confirm-title">${escapeHtml(title)}</h3>
                     </div>
-                    <div class="tomy-mobile-confirm-body">
-                        <p class="tomy-mobile-confirm-message">${escapeHtml(message).replace(/\n/g, '<br>')}</p>
-                    </div>
-                    <div class="tomy-mobile-confirm-actions${choices.length > 2 ? ' tomy-mobile-confirm-actions--three' : ''}">
+                    ${message ? `<div class="tomy-mobile-confirm-body"><p id="tomy-mobile-confirm-message" class="tomy-mobile-confirm-message">${escapeHtml(message).replace(/\n/g, '<br>')}</p></div>` : ''}
+                    <div class="tomy-mobile-confirm-actions${dialogOptions.stackChoices ? ' tomy-mobile-confirm-actions--stack' : (choices.length > 2 ? ' tomy-mobile-confirm-actions--three' : '')}">
                         ${choices.map((item, index) => `<button class="tomy-mobile-confirm-btn ${item.tone}" data-choice-index="${index}">${escapeHtml(item.label)}</button>`).join('')}
                     </div>
                 </div>
@@ -7797,6 +7796,12 @@
                         font-size: 14px;
                     }
 
+                    .tomy-mobile-confirm-actions--stack { flex-direction: column; }
+                    .tomy-mobile-confirm-actions--stack .tomy-mobile-confirm-btn + .tomy-mobile-confirm-btn {
+                        border-left: 0;
+                        border-top: 1px solid var(--b3-theme-surface-light);
+                    }
+
                     .tomy-mobile-confirm-btn.cancel {
                         color: #999;
                     }
@@ -7836,6 +7841,7 @@
             // 触发显示动画
             requestAnimationFrame(() => {
                 modal.classList.add('active');
+                if (dialogOptions.stackChoices) modal.querySelector('[data-choice-index]')?.focus();
             });
 
             let settled = false;
@@ -10992,7 +10998,7 @@
             const value = await fn.apply(owner, args);
             return { called: true, value };
         } catch (e) {
-            return { called: true, value: null };
+            return { called: true, value: null, failed: true };
         }
     }
 
@@ -11219,20 +11225,19 @@
         if (!isOfficialMobileNotificationRuntime()) {
             for (const candidate of getNotificationBridgeCandidates()) {
                 const result = await invokeNotificationBridge(candidate.owner, candidate.cancel, [safeId]);
-                if (result.called) return true;
+                if (result.called && !result.failed && result.value !== false) return true;
             }
             return false;
         }
         const platformUtils = getPlatformUtilsCompat();
         if (platformUtils && typeof platformUtils.cancelNotification === 'function') {
             try {
-                await platformUtils.cancelNotification(safeId);
-                return true;
+                if (await platformUtils.cancelNotification(safeId) !== false) return true;
             } catch (e) {}
         }
         for (const candidate of getNotificationBridgeCandidates()) {
             const result = await invokeNotificationBridge(candidate.owner, candidate.cancel, [safeId]);
-            if (result.called) return true;
+            if (result.called && !result.failed && result.value !== false) return true;
         }
         return false;
     }
@@ -32090,7 +32095,7 @@ window.__setTomatoFloatState = function (payload) {
         try {
             if (typeof __getReminderDeviceScheduleRegistry !== 'function'
                 || typeof __saveReminderDeviceScheduleRegistry !== 'function') return;
-            const registry = __getReminderDeviceScheduleRegistry();
+            const registry = __getReminderDeviceScheduleRegistry(true);
             if (!(registry && registry[fromId])) return;
             if (!registry[toId]) registry[toId] = registry[fromId];
             delete registry[fromId];
@@ -34138,7 +34143,7 @@ window.__setTomatoFloatState = function (payload) {
         tomatoMenu.innerHTML = `
             <span class="b3-menu__icon">${getTimerUiIconSvg('tomato')}</span>
             <span class="b3-menu__label">${__tt("timer.pomodoro4")}</span>
-            <svg class="b3-menu__icon" style="margin-left: auto;"><use xlink:href="#iconRight"></use></svg>
+            <svg class="b3-menu__icon b3-menu__icon--small"><use xlink:href="#iconRight"></use></svg>
         `;
         divider.after(tomatoMenu);
         
@@ -34915,7 +34920,7 @@ window.__setTomatoFloatState = function (payload) {
         tomatoMenu.innerHTML = `
             <span class="b3-menu__icon">${getTimerUiIconSvg('tomato')}</span>
             <span class="b3-menu__label">${__tt("timer.pomodoro4")}</span>
-            <svg class="b3-menu__icon" style="margin-left: auto;"><use xlink:href="#iconRight"></use></svg>
+            <svg class="b3-menu__icon b3-menu__icon--small"><use xlink:href="#iconRight"></use></svg>
         `;
 
         // 在 openBy 之前插入，如果没有 openByBtn 则追加到菜单末尾
@@ -40259,7 +40264,6 @@ window.__setTomatoFloatState = function (payload) {
         
         // 初始化提醒功能
         await loadReminderSettings();
-        try { await __reconcileReminderScheduleRecordLedger(); } catch (e) {}
         try { installReminderTaskAttrSync(); } catch (e) {}
         try { installReminderSyncEndScheduleReconcile(); } catch (e) {}
         try { startWechatReminderReconcileLoop(); } catch (e) {}
@@ -40268,8 +40272,9 @@ window.__setTomatoFloatState = function (payload) {
             stopReminderCheck();
         } else if (reminderSettings.enabled) {
             startReminderCheck();
-            try { await __syncAllReminderDeviceSchedules(false, { skipSiyuanSync: true }); } catch (e) {}
         }
+        try { await __syncAllReminderDeviceSchedules({ flush: true }); } catch (e) {}
+        __startReminderHistoryCleanup();
         
         // 🔧 修复：移动端初始化完成后，如果有正在运行的计时，显示悬浮窗
         if (isMobileDevice() && isMobileSupportEnabled() && MOBILE_FLOAT_BAR_LAZY_SHOW && isMobileFloatBarAutoShowEnabled()) {
@@ -40993,10 +40998,74 @@ window.__setTomatoFloatState = function (payload) {
         return __reminderChineseCalendarFormatter;
     };
 
+    // The browser's Chinese calendar is wrong for some future years (2027 lunar New Year is one
+    // day late), so the 1900-2049 table is authoritative and ICU is only used outside it.
+    // Same table and rules as Task Horizon, so both plugins agree on lunar dates.
+    const __REMINDER_LUNAR_INFO_1900_2049 = Object.freeze([
+        0x04bd8, 0x04ae0, 0x0a570, 0x054d5, 0x0d260, 0x0d950, 0x16554, 0x056a0, 0x09ad0, 0x055d2,
+        0x04ae0, 0x0a5b6, 0x0a4d0, 0x0d250, 0x1d255, 0x0b540, 0x0d6a0, 0x0ada2, 0x095b0, 0x14977,
+        0x04970, 0x0a4b0, 0x0b4b5, 0x06a50, 0x06d40, 0x1ab54, 0x02b60, 0x09570, 0x052f2, 0x04970,
+        0x06566, 0x0d4a0, 0x0ea50, 0x06e95, 0x05ad0, 0x02b60, 0x186e3, 0x092e0, 0x1c8d7, 0x0c950,
+        0x0d4a0, 0x1d8a6, 0x0b550, 0x056a0, 0x1a5b4, 0x025d0, 0x092d0, 0x0d2b2, 0x0a950, 0x0b557,
+        0x06ca0, 0x0b550, 0x15355, 0x04da0, 0x0a5d0, 0x14573, 0x052d0, 0x0a9a8, 0x0e950, 0x06aa0,
+        0x0aea6, 0x0ab50, 0x04b60, 0x0aae4, 0x0a570, 0x05260, 0x0f263, 0x0d950, 0x05b57, 0x056a0,
+        0x096d0, 0x04dd5, 0x04ad0, 0x0a4d0, 0x0d4d4, 0x0d250, 0x0d558, 0x0b540, 0x0b5a0, 0x195a6,
+        0x095b0, 0x049b0, 0x0a974, 0x0a4b0, 0x0b27a, 0x06a50, 0x06d40, 0x0af46, 0x0ab60, 0x09570,
+        0x04af5, 0x04970, 0x064b0, 0x074a3, 0x0ea50, 0x06b58, 0x055c0, 0x0ab60, 0x096d5, 0x092e0,
+        0x0c960, 0x0d954, 0x0d4a0, 0x0da50, 0x07552, 0x056a0, 0x0abb7, 0x025d0, 0x092d0, 0x0cab5,
+        0x0a950, 0x0b4a0, 0x0baa4, 0x0ad50, 0x055d9, 0x04ba0, 0x0a5b0, 0x15176, 0x052b0, 0x0a930,
+        0x07954, 0x06aa0, 0x0ad50, 0x05b52, 0x04b60, 0x0a6e6, 0x0a4e0, 0x0d260, 0x0ea65, 0x0d530,
+        0x05aa0, 0x076a3, 0x096d0, 0x04bd7, 0x04ad0, 0x0a4d0, 0x1d0b6, 0x0d250, 0x0d520, 0x0dd45,
+        0x0b5a0, 0x056d0, 0x055b2, 0x049b0, 0x0a577, 0x0a4b0, 0x0aa50, 0x1b255, 0x06d20, 0x0ada0,
+    ]);
+
+    const __REMINDER_LUNAR_YEAR_MONTHS = new Map();
+
+    // Months of a table year in calendar order; a leap month follows its regular month.
+    const __getReminderLunarYearMonths = (lunarYear) => {
+        if (__REMINDER_LUNAR_YEAR_MONTHS.has(lunarYear)) return __REMINDER_LUNAR_YEAR_MONTHS.get(lunarYear);
+        const value = __REMINDER_LUNAR_INFO_1900_2049[lunarYear - 1900];
+        const leapMonth = value & 0xf;
+        const months = [];
+        for (let month = 1; Number.isFinite(value) && month <= 12; month += 1) {
+            months.push({ month, isLeap: false, days: (value & (0x10000 >> month)) ? 30 : 29 });
+            if (month === leapMonth) months.push({ month, isLeap: true, days: (value & 0x10000) ? 30 : 29 });
+        }
+        __REMINDER_LUNAR_YEAR_MONTHS.set(lunarYear, months);
+        return months;
+    };
+
+    // Length of a lunar month; 0 when the table has no such month (or no such leap month).
+    const __getReminderLunarMonthDays = (lunarYear, month, isLeap) => (
+        __getReminderLunarYearMonths(lunarYear).find((item) => item.month === month && item.isLeap === !!isLeap)?.days || 0
+    );
+
+    const __getReminderTableLunarDateInfo = (date) => {
+        // Count calendar days rather than elapsed time: local UTC offsets differ between 1900 and today.
+        let offset = Math.round((Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) - Date.UTC(1900, 0, 31)) / 86400000);
+        if (offset < 0) return null;
+        for (let relatedYear = 1900; relatedYear <= 2049; relatedYear += 1) {
+            for (const { month, isLeap, days } of __getReminderLunarYearMonths(relatedYear)) {
+                if (offset < days) return { relatedYear, month, day: offset + 1, isLeap };
+                offset -= days;
+            }
+        }
+        return null;
+    };
+
+    // Leap months only count when the anchor is in a leap month; an anchor on day 30
+    // falls on the last day of a 29-day month instead of skipping it.
+    const __isReminderLunarMonthlyDay = (info, anchorInfo) => {
+        if (!info || (info.isLeap && !anchorInfo.isLeap)) return false;
+        return info.day === Math.min(anchorInfo.day, __getReminderLunarMonthDays(info.relatedYear, info.month, info.isLeap) || anchorInfo.day);
+    };
+
     const __getReminderLunarDateInfo = (dateLike) => {
         const dt = dateLike instanceof Date ? new Date(dateLike.getTime()) : toDateSafe(dateLike);
         if (!(dt instanceof Date) || Number.isNaN(dt.getTime())) return null;
         dt.setHours(12, 0, 0, 0);
+        const tableInfo = __getReminderTableLunarDateInfo(dt);
+        if (tableInfo) return tableInfo;
         const formatter = __getReminderChineseCalendarFormatter();
         if (!formatter) return null;
         try {
@@ -41048,14 +41117,18 @@ window.__setTomatoFloatState = function (payload) {
     const __buildReminderLunarYearDate = (relatedYear, anchorInfo) => {
         const year = Math.trunc(Number(relatedYear));
         if (!Number.isFinite(year) || !anchorInfo) return null;
+        // A leap-month anchor uses the regular month in years without that leap month,
+        // and day 30 uses the last day of a 29-day month, so no year is skipped.
+        const isLeap = anchorInfo.isLeap && __getReminderLunarMonthDays(year, anchorInfo.month, true) > 0;
+        const day = Math.min(anchorInfo.day, __getReminderLunarMonthDays(year, anchorInfo.month, isLeap) || anchorInfo.day);
         const start = new Date(year, 0, 1, 12, 0, 0, 0);
         for (let i = 0; i < 430; i += 1) {
             const info = __getReminderLunarDateInfo(start);
             if (info
                 && info.relatedYear === year
                 && info.month === anchorInfo.month
-                && info.day === anchorInfo.day
-                && info.isLeap === anchorInfo.isLeap) {
+                && info.day === day
+                && info.isLeap === isLeap) {
                 return new Date(start.getTime());
             }
             start.setDate(start.getDate() + 1);
@@ -41077,7 +41150,7 @@ window.__setTomatoFloatState = function (payload) {
         const guardLimit = Math.min(130000, Math.max(800, (every + 2) * 34 + 400));
         for (let i = 0; i < guardLimit; i += 1) {
             const info = __getReminderLunarDateInfo(cursor);
-            if (info && info.day === anchorInfo.day && (!info.isLeap || anchorInfo.isLeap)) {
+            if (__isReminderLunarMonthlyDay(info, anchorInfo)) {
                 const diffMonths = __getReminderLunarMonthIndex(info) - anchorIndex;
                 if (diffMonths >= 0 && diffMonths % every === 0) return new Date(cursor.getTime());
             }
@@ -41336,6 +41409,8 @@ window.__setTomatoFloatState = function (payload) {
             taskId: String(draft.taskId || blockId || '').trim(),
             blockId: String(blockId || '').trim(),
             completionTime: draft.completionTime,
+            repeatScope: draft.repeatScope,
+            repeatDateBaseline: draft.repeatDateBaseline,
             source: String(draft.source || 'tomato-reminder-follow-draft').trim() || 'tomato-reminder-follow-draft',
         });
         if (!result?.ok) throw new Error(result?.message || __tt("timer.taskFieldsupdateFailed"));
@@ -41370,11 +41445,14 @@ window.__setTomatoFloatState = function (payload) {
             canonicalTask = await __applyFollowTaskReminderDraft(blockId, {
                 taskId: draft.taskId || blockId,
                 completionTime: draft.completionTime,
+                repeatScope: draft.repeatScope,
+                repeatDateBaseline: draft.repeatDateBaseline,
                 repeatRule: Object.prototype.hasOwnProperty.call(draft, 'repeatRule') ? draft.repeatRule : null,
                 source: draft.source,
             });
             delete draft.completionTime;
             delete draft.repeatRule;
+            delete draft.repeatDateBaseline;
             delete draft.source;
             reminderRecord = __buildFollowReminderRecord(draft, canonicalTask, options.existingReminder || null);
         } else {
@@ -41466,7 +41544,7 @@ window.__setTomatoFloatState = function (payload) {
         const taskRule = __parseReminderTaskRepeatRule(reminder?.taskRepeatRule);
         if (taskRule?.trigger === 'checkin' && taskRule.anchorDate) return taskRule.anchorDate;
         const dueKey = __normalizeReminderDateKey(reminder?.taskCompletionTime || '');
-        if (dueKey) return dueKey;
+        if (dueKey || reminder?.taskScheduleFromHost) return dueKey;
         return __normalizeReminderDateKey(reminder?.startDate || '');
     };
 
@@ -41663,11 +41741,363 @@ window.__setTomatoFloatState = function (payload) {
         return REMINDER_INTERVAL_TYPES[interval]?.label || interval;
     };
 
+    // Repeat summary shared by the Dock list and the reminder dialog.
+    const __getReminderRepeatLabel = (reminder) => {
+        const followRule = __parseReminderTaskRepeatRule(reminder?.taskRepeatRule);
+        if (__getReminderRepeatMode(reminder) === REMINDER_REPEAT_MODE_FOLLOW_TASK && followRule?.enabled && followRule.type !== 'none') {
+            if (followRule.type === 'fsrs') return __tt("timer.fsrsSpacedRepetition");
+            return __getReminderIntervalLabel({
+                ...reminder,
+                trigger: followRule.trigger,
+                interval: followRule.type,
+                every: followRule.every,
+                weekdays: followRule.weekdays,
+                monthlyMode: followRule.monthlyMode,
+                monthDays: followRule.monthDays,
+                monthWeek: followRule.monthWeek,
+                calendarMode: followRule.calendarMode,
+            });
+        }
+        return __normalizeReminderInterval(reminder?.interval || 'once') === 'once'
+            ? ''
+            : __getReminderIntervalLabel(reminder);
+    };
+
     const REMINDER_DEVICE_SCHEDULE_WINDOW_DAYS = 7;
     const REMINDER_DEVICE_SCHEDULE_MAX_OCCURRENCES = 64;
     const REMINDER_DEVICE_SCHEDULE_REGISTRY_KEY = 'tomato-reminder-device-schedule-registry-v1';
     const REMINDER_DEVICE_SCHEDULE_RECORD_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
     const REMINDER_DEVICE_SCHEDULE_RECORD_FILE = `${PLUGIN_STORAGE_DIR}/reminder-device-schedule-records.json`;
+
+    const REMINDER_HISTORY_CLEANUP_FILE = `${PLUGIN_STORAGE_DIR}/reminder-history-retention-v1.json`;
+    const REMINDER_HISTORY_BEIJING_OFFSET = 8 * 60 * 60 * 1000;
+    let __reminderHistoryCleanedYear = 0;
+    let __reminderHistoryCleanupTimer = null;
+    let __reminderHistoryCleanupFlight = null;
+
+    async function __cleanupReminderHistory() {
+        const year = new Date(Date.now() + REMINDER_HISTORY_BEIJING_OFFSET).getUTCFullYear();
+        if (__reminderHistoryCleanedYear >= year) return;
+        if (__reminderHistoryCleanupFlight) return await __reminderHistoryCleanupFlight;
+        const flight = (async () => {
+            __tomatoFileTextCache.delete(REMINDER_HISTORY_CLEANUP_FILE);
+            const marker = await __tomatoGetFileText(REMINDER_HISTORY_CLEANUP_FILE);
+            if (marker.exists && Number(JSON.parse(marker.text)?.year) >= year) {
+                __reminderHistoryCleanedYear = year;
+                return;
+            }
+            if (!marker.exists && !marker.missing) throw new Error('Could not read reminder retention marker');
+            const cleanup = { cutoff: Date.UTC(year - 1, 0, 1) - REMINDER_HISTORY_BEIJING_OFFSET, failed: false };
+            __reminderOccurrenceRecords.clear();
+            await queryAllReminderBlocks(false, {
+                limit: 20000, flush: true, refreshDeletions: true, requireSnapshot: true,
+                skipDamagedRows: true, historyCleanup: cleanup,
+            });
+            if (cleanup.failed || __tomatoDestroyed) return;
+            if (!await __tomatoPutFileText(REMINDER_HISTORY_CLEANUP_FILE, JSON.stringify({ year }))) {
+                throw new Error('Could not save reminder retention marker');
+            }
+            __reminderHistoryCleanedYear = year;
+        })();
+        __reminderHistoryCleanupFlight = flight;
+        try { await flight; } finally { __reminderHistoryCleanupFlight = null; }
+    }
+
+    function __startReminderHistoryCleanup() {
+        if (__reminderHistoryCleanupTimer !== null) return;
+        const tick = () => {
+            if (__tomatoDestroyed) return;
+            const now = Date.now();
+            const year = new Date(now + REMINDER_HISTORY_BEIJING_OFFSET).getUTCFullYear();
+            const nextYear = Date.UTC(year + 1, 0, 1) - REMINDER_HISTORY_BEIJING_OFFSET;
+            __reminderHistoryCleanupTimer = __tomatoTrackTimeout(tick, Math.min(86400000, nextYear - now));
+            void __cleanupReminderHistory().catch(error => Logger.warn('Reminder history cleanup failed', error));
+        };
+        tick();
+    }
+    const REMINDER_DELETE_DIR = `${PLUGIN_STORAGE_DIR}/reminder-deletions-v1`;
+    let __reminderDeleteIndex = null;
+    let __reminderDeleteIndexFlight = null;
+    const __reminderDeleteKey = (id, reminder) => {
+        // SiYuan's upload filename policy does not allow percent escapes.
+        const generation = String(reminder?.reminderGeneration || reminder?.createdAt || 'legacy')
+            .replace(/[^a-zA-Z0-9-]/g, char => `_${char.charCodeAt(0).toString(16)}_`);
+        return `${id}--${generation}.json`;
+    };
+    async function __loadReminderDeleteIndex(force = false, cleanup = null) {
+        if (!force && __reminderDeleteIndex && Date.now() - __reminderDeleteIndex.at < 60000) return __reminderDeleteIndex.keys;
+        if (__reminderDeleteIndexFlight) {
+            const keys = await __reminderDeleteIndexFlight;
+            if (!cleanup) return keys;
+        }
+        const flight = (async () => {
+            try {
+                const entries = await __tomatoReadDir(REMINDER_DELETE_DIR, { strict: true });
+                const keys = new Set();
+                for (let i = 0; i < entries.length; i += 16) {
+                    await Promise.all(entries.slice(i, i + 16).map(async entry => {
+                        if (entry.isDir || entry.isSymlink || !/^[A-Za-z0-9_-]+--[A-Za-z0-9_-]+\.json$/.test(entry.name)) return;
+                        const path = `${REMINDER_DELETE_DIR}/${entry.name}`;
+                        const file = await __tomatoGetFileText(path);
+                        __tomatoFileTextCache.delete(path);
+                        if (!file.exists && !file.missing) throw new Error('Could not read reminder deletion marker');
+                        if (!file.exists) return;
+                        const marker = JSON.parse(file.text);
+                        if (marker?.deleted !== true) return;
+                        const at = Number(marker.at) || Number(entry.updated) * 1000;
+                        if (cleanup && at > 0 && at < cleanup.cutoff) {
+                            if (await __tomatoPutFileText(path, '{}').catch(() => false)) return;
+                            cleanup.failed = true;
+                        }
+                        keys.add(entry.name);
+                    }));
+                }
+                __reminderDeleteIndex = { at: Date.now(), keys };
+                return keys;
+            } catch (error) {
+                if (!cleanup && __reminderDeleteIndex) return __reminderDeleteIndex.keys;
+                throw error;
+            }
+        })();
+        __reminderDeleteIndexFlight = flight;
+        try { return await flight; } finally { __reminderDeleteIndexFlight = null; }
+    }
+    async function __recordReminderDeletion(id, reminder) {
+        const key = __reminderDeleteKey(id, reminder);
+        if (!(await __loadReminderDeleteIndex(true)).has(key)
+            && !await __tomatoPutFileText(`${REMINDER_DELETE_DIR}/${key}`, JSON.stringify({ deleted: true, at: Date.now() }))) return false;
+        if (__reminderDeleteIndexFlight) await __reminderDeleteIndexFlight.catch(() => {});
+        __reminderDeleteIndex?.keys.add(key);
+        return true;
+    }
+
+    const REMINDER_OCCURRENCE_DIR = `${PLUGIN_STORAGE_DIR}/reminder-occurrences-v1`;
+    const __reminderOccurrenceRetentionFlights = new Map();
+    let __reminderOccurrenceIndex = null;
+    let __reminderOccurrenceIndexFlight = null;
+    const __reminderOccurrenceRecords = new Map();
+    const __getReminderOccurrenceRevision = (reminder) => JSON.stringify([
+        __reminderDeleteKey(reminder.blockId, reminder),
+        reminder.reminderScheduleRevision || reminder.scheduleUpdatedAt || '',
+        __getReminderScheduleSignature(reminder),
+    ]);
+    const __getReminderCycleKey = (reminder) => `${__normalizeReminderTaskRepeatState(reminder.repeatState).occurrenceCount}:${__getReminderCompletionDateKey(reminder)}`;
+    const __getReminderOccurrenceJournalKey = (revision) => stableWechatReminderHash(revision);
+    const __packReminderOccurrence = (op) => [op.revision, op.order, op.action, op.date, op.time, op.cycle, op.at, op.day];
+
+    async function __loadReminderOccurrenceIndex(force = false) {
+        if (!force && __reminderOccurrenceIndex && Date.now() - __reminderOccurrenceIndex.at < 60000) return __reminderOccurrenceIndex.groups;
+        if (__reminderOccurrenceIndexFlight) return await __reminderOccurrenceIndexFlight;
+        const flight = (async () => {
+            const entries = await __tomatoReadDir(REMINDER_OCCURRENCE_DIR, { strict: true });
+            const groups = new Map();
+            const names = new Set();
+            for (const entry of entries) {
+                if (entry.isDir || entry.isSymlink || !/^[a-z0-9]+--(?:[a-z0-9]+-[a-z0-9]+|checkpoint)\.json$/.test(entry.name)) continue;
+                const key = entry.name.split('--')[0];
+                if (!groups.has(key)) groups.set(key, new Set());
+                groups.get(key).add(entry.name);
+                names.add(entry.name);
+            }
+            for (const name of __reminderOccurrenceRecords.keys()) {
+                if (!names.has(name)) __reminderOccurrenceRecords.delete(name);
+            }
+            __reminderOccurrenceIndex = { at: Date.now(), groups };
+            return groups;
+        })();
+        __reminderOccurrenceIndexFlight = flight;
+        try { return await flight; } finally { __reminderOccurrenceIndexFlight = null; }
+    }
+
+    async function __readReminderOccurrenceRecord(name) {
+        const path = `${REMINDER_OCCURRENCE_DIR}/${name}`;
+        if (__reminderOccurrenceRecords.has(name)) return __reminderOccurrenceRecords.get(name);
+        const file = await __tomatoGetFileText(path);
+        __tomatoFileTextCache.delete(path);
+        if (file.missing) return null;
+        if (!file.exists) throw new Error('Could not read reminder occurrence record');
+        const raw = JSON.parse(file.text);
+        if (raw && !Array.isArray(raw) && Object.keys(raw).length === 0) {
+            __reminderOccurrenceRecords.set(name, null);
+            return null;
+        }
+        const [revision, order, action, date, time, cycle, at, day] = Array.isArray(raw) ? raw : raw.effect;
+        if (typeof revision !== 'string' || !Number.isSafeInteger(order) || order < 1
+            || !['complete', 'undo', 'skip'].includes(action) || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+            || typeof time !== 'string' || __parseTime(time)?.key !== time || !/^(?:|[1-9]\d*:\d{4}-\d{2}-\d{2})$/.test(cycle)
+            || (action !== 'undo' && (!Number.isFinite(Date.parse(at)) || !/^\d{4}-\d{2}-\d{2}$/.test(day)))) {
+            throw new Error('Invalid reminder occurrence record');
+        }
+        const op = { revision, order, action, date, time, cycle, at, day, recordedAt: Date.parse(raw.recorded) || __getReminderOperationFileTime(name) };
+        __reminderOccurrenceRecords.set(name, op);
+        return op;
+    }
+
+    const __getReminderOperationFileTime = name => parseInt(name.split('--')[1]?.split('-')[0], 36);
+
+    async function __getReminderOccurrenceOperations(reminder, groups) {
+        const revision = __getReminderOccurrenceRevision(reminder);
+        const names = Array.from(groups.get(__getReminderOccurrenceJournalKey(revision)) || []).filter(name => !name.endsWith('--checkpoint.json'));
+        const ops = [];
+        for (let i = 0; i < names.length; i += 16) {
+            const batch = await Promise.all(names.slice(i, i + 16).map(async name => [name, await __readReminderOccurrenceRecord(name)]));
+            ops.push(...batch.filter(([, op]) => op?.revision === revision));
+        }
+        // Logical order preserves observed completion/undo across device clocks.
+        return ops.sort(__compareReminderOperations);
+    }
+
+    const __compareReminderOperations = ([a, left], [b, right]) => left.order - right.order || (a < b ? -1 : a > b ? 1 : 0);
+
+    function __projectReminderOccurrences(reminder, ops) {
+        if (!ops.length) return reminder;
+        const next = { ...reminder,
+            completedOccurrences: reminder.completedOccurrences.map(entry => ({ ...entry })),
+            excludedOccurrences: reminder.excludedOccurrences.slice(),
+        };
+        const completionBased = reminder.trigger === 'complete';
+        for (const [, op] of ops) {
+            if (completionBased !== Boolean(op.cycle)) continue;
+            const number = Number(op.cycle.split(':')[0]);
+            const matches = entry => entry.date === op.date && entry.time === op.time
+                && (!completionBased || Number(entry.occurrenceNumber || number) === number);
+            const found = next.completedOccurrences.find(matches);
+            const skipped = next.excludedOccurrences.some(matches);
+            if (op.action === 'undo') {
+                if (!found || !__canUndoReminderCompletionEntry(next, found)) continue;
+                if (completionBased && number === next.repeatState.occurrenceCount - 1
+                    && next.repeatState.lastInstanceStart === op.date) {
+                    const checkpoint = next.completedOccurrences.find(entry => entry.date === op.date
+                        && Number(entry.occurrenceNumber) === number && entry.repeatStateBefore);
+                    if (!checkpoint) continue;
+                    next.repeatState = { ...__normalizeReminderTaskRepeatState(checkpoint.repeatStateBefore), lastInstanceDue: op.date };
+                }
+                next.completedOccurrences = next.completedOccurrences.filter(entry => !matches(entry));
+                continue;
+            }
+            if (completionBased && op.cycle !== __getReminderCycleKey(next)) continue;
+            const entry = { date: op.date, time: op.time, ...(number ? { occurrenceNumber: number } : {}) };
+            if (op.action === 'skip') {
+                if (skipped) continue;
+                next.excludedOccurrences.unshift({ ...entry, excludedAt: op.at });
+            } else {
+                if (found || skipped) continue;
+                next.completedOccurrences.unshift({ ...entry, doneAt: op.at, completionDateKey: op.day });
+            }
+            if (completionBased) __advanceReminderCompletionCycle(next, op.date, op.at);
+        }
+        return next;
+    }
+
+    async function __getReminderOccurrenceView(reminder, groups, cleanup = null) {
+        const revision = __getReminderOccurrenceRevision(reminder);
+        const key = __getReminderOccurrenceJournalKey(revision);
+        const checkpointName = `${key}--checkpoint.json`;
+        const path = `${REMINDER_OCCURRENCE_DIR}/${checkpointName}`;
+        if (__reminderOccurrenceRetentionFlights.has(key)) await __reminderOccurrenceRetentionFlights.get(key);
+        const ops = await __getReminderOccurrenceOperations(reminder, groups);
+        const names = groups.get(key);
+        let checkpoint = null;
+        if (names?.has(checkpointName)) {
+            const file = await __tomatoGetFileText(path);
+            __tomatoFileTextCache.delete(path);
+            if (!file.exists) throw new Error('Could not read reminder occurrence checkpoint');
+            const data = JSON.parse(file.text);
+            if (data.revision === revision && typeof data.through?.[0] === 'string' && Number.isSafeInteger(data.through[1]) && data.state
+                && Array.isArray(data.state.completedOccurrences) && Array.isArray(data.state.excludedOccurrences)) checkpoint = data;
+            else if (Object.keys(data).length) throw new Error('Invalid reminder occurrence checkpoint');
+        }
+        let base = checkpoint ? { ...reminder, ...checkpoint.state } : reminder;
+        let order = checkpoint?.through[1] || 0;
+        const alreadyApplied = entry => checkpoint && __compareReminderOperations(entry, [checkpoint.through[0], { order }]) <= 0;
+        let active = ops.filter(entry => !alreadyApplied(entry));
+        if (!cleanup) return { base, ops: active, order };
+        const { cutoff } = cleanup;
+        // Fold only a contiguous logical prefix, preserving order across device clocks.
+        const firstRecent = active.findIndex(([, op]) => !(op.recordedAt < cutoff));
+        const toFold = firstRecent === -1 ? active : active.slice(0, firstRecent);
+        const expired = [...ops.filter(entry => alreadyApplied(entry) && entry[1].recordedAt < cutoff), ...toFold];
+        if (!expired.length) return { base, ops: active, order };
+
+        // Fold only current schedule state before clearing the old operation records.
+        if (__reminderOccurrenceRetentionFlights.has(key)) return await __reminderOccurrenceRetentionFlights.get(key);
+        const flight = (async () => {
+            if (toFold.length) {
+                const next = __projectReminderOccurrences(base, toFold);
+                const cycle = Number(next.repeatState?.occurrenceCount) || 1;
+                const minDate = new Date(cutoff + REMINDER_HISTORY_BEIJING_OFFSET).toISOString().slice(0, 10);
+                const completionBased = next.trigger === 'complete' && next.interval !== 'once';
+                const remaining = active.slice(toFold.length);
+                const undoCycles = new Set(remaining.filter(([, op]) => op.action === 'undo').map(([, op]) => op.cycle));
+                const relevant = entry => next.interval === 'once'
+                    || (completionBased ? Number(entry.occurrenceNumber || cycle) === cycle
+                        || undoCycles.has(`${entry.occurrenceNumber}:${entry.date}`) : entry.date >= minDate);
+                const currentCompletions = next.completedOccurrences.filter(relevant);
+                const suppression = ({ date, time, occurrenceNumber }) => ({ date, time, occurrenceNumber });
+                const state = {
+                    repeatState: next.repeatState,
+                    completedOccurrences: completionBased ? currentCompletions : [],
+                    excludedOccurrences: [...next.excludedOccurrences.filter(relevant).map(suppression),
+                        ...(completionBased ? [] : currentCompletions.map(suppression))],
+                };
+                const [lastName, lastOp] = toFold.at(-1);
+                const data = { revision, through: [lastName, lastOp.order], state };
+                if (!await __canJournalReminderOccurrences(reminder.blockId)
+                    || !await __tomatoPutFileText(path, JSON.stringify(data)).catch(() => false)) {
+                    cleanup.failed = true;
+                    return { base, ops: active, order };
+                }
+                names.add(checkpointName);
+                order = lastOp.order;
+                base = { ...reminder, ...state };
+                active = remaining;
+            }
+            for (const [name] of expired) {
+                if (await __tomatoPutFileText(`${REMINDER_OCCURRENCE_DIR}/${name}`, '{}').catch(() => false)) __reminderOccurrenceRecords.set(name, null);
+                else cleanup.failed = true;
+            }
+            return { base, ops: active, order };
+        })();
+        __reminderOccurrenceRetentionFlights.set(key, flight);
+        try { return await flight; } finally { __reminderOccurrenceRetentionFlights.delete(key); }
+    }
+
+    async function __readReminderOccurrenceProjection(reminder, groups, cleanup = null) {
+        if (!reminder || __getReminderRepeatMode(reminder) !== REMINDER_REPEAT_MODE_MANUAL || reminder.reminderDeleted) return reminder;
+        const { base, ops } = await __getReminderOccurrenceView(reminder, groups || await __loadReminderOccurrenceIndex(), cleanup);
+        return __projectReminderOccurrences(base, ops);
+    }
+
+    async function __canJournalReminderOccurrences(blockId) {
+        const rows = await queryTomatoKernelRows(`SELECT box FROM blocks WHERE id = '${escapeSqlString(blockId)}' LIMIT 1`);
+        if (!rows?.[0]?.box) return false;
+        const result = await postJSON('/api/notebook/lsNotebooks', {}).catch(() => null);
+        // The journal is outside notebook encryption; never export private state.
+        return result?.ok && result.data?.code === 0
+            && result.data.data?.notebooks?.find(box => box.id === rows[0].box)?.encrypted === false;
+    }
+
+    async function __recordReminderOccurrence(current, mutation, groups, ops, checkpointOrder) {
+        const revision = __getReminderOccurrenceRevision(current);
+        const key = __getReminderOccurrenceJournalKey(revision);
+        const previous = mutation.reminder;
+        if ((current.trigger === 'complete' && __getReminderCycleKey(previous) !== __getReminderCycleKey(current))
+            || !/^\d{4}-\d{2}-\d{2}$/.test(mutation.date) || !mutation.time || __parseTime(mutation.time)?.key !== mutation.time) return null;
+        const name = `${key}--${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}.json`;
+        const now = new Date();
+        const op = { revision, order: Math.max(ops.at(-1)?.[1].order || 0, checkpointOrder) + 1,
+            action: mutation.action, date: mutation.date, time: mutation.time,
+            cycle: current.trigger === 'complete' ? (mutation.cycle || __getReminderCycleKey(current)) : '',
+            at: mutation.action === 'undo' ? '' : now.toISOString(), day: mutation.action === 'undo' ? '' : formatDateKey(now),
+            recorded: now.toISOString(), recordedAt: now.getTime() };
+        if (!await __tomatoPutFileText(`${REMINDER_OCCURRENCE_DIR}/${name}`, JSON.stringify({ effect: __packReminderOccurrence(op), recorded: op.recorded, device: SYNC_DEVICE_ID }))) return null;
+        if (__reminderOccurrenceIndexFlight) await __reminderOccurrenceIndexFlight.catch(() => {});
+        groups = __reminderOccurrenceIndex?.groups || groups;
+        if (!groups.has(key)) groups.set(key, new Set());
+        groups.get(key).add(name);
+        __reminderOccurrenceRecords.set(name, op);
+        return [name, op];
+    }
 
     const __getReminderNotificationTitle = () => __tt("timer.taskReminder");
     const __getReminderNotificationBody = (reminder) => {
@@ -41760,6 +42190,7 @@ window.__setTomatoFloatState = function (payload) {
             repeatMode,
             trigger,
             repeatState: __normalizeReminderTaskRepeatState(raw.repeatState),
+            taskScheduleFromHost: followsTask && Object.prototype.hasOwnProperty.call(blockMeta, 'taskCompletionTime'),
             taskStartDate: followsTask ? __normalizeReminderDateKey(readTaskMeta('taskStartDate', raw.taskStartDate || '')) : '',
             taskCompletionTime: followsTask ? __normalizeReminderDateKey(readTaskMeta('taskCompletionTime', raw.taskCompletionTime || '')) : '',
             taskRepeatRule: followsTask
@@ -41790,13 +42221,15 @@ window.__setTomatoFloatState = function (payload) {
         normalized.completedOccurrences = __getReminderCompletedOccurrences(normalized);
         return normalized;
     };
-    const __getReminderDeviceScheduleRegistry = () => {
+    const __getReminderDeviceScheduleRegistry = (strict = false) => {
         try {
             const raw = localStorage.getItem(REMINDER_DEVICE_SCHEDULE_REGISTRY_KEY);
             if (!raw) return {};
             const parsed = JSON.parse(raw);
-            return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid local reminder registry');
+            return parsed;
         } catch (e) {
+            if (strict) throw e;
             return {};
         }
     };
@@ -41816,6 +42249,7 @@ window.__setTomatoFloatState = function (payload) {
                     timeKey: String(it?.timeKey || '').trim(),
                     atMs: Number(it?.atMs) || 0,
                     id: nid,
+                    ...(it.cancelPending === true ? { cancelPending: true } : {}),
                     delayInSeconds: Number(it?.delayInSeconds) || 0,
                 };
             }).filter(Boolean)
@@ -41823,27 +42257,24 @@ window.__setTomatoFloatState = function (payload) {
         return {
             planKey: String(schedule?.planKey || '').trim(),
             sourceSignature: String(schedule?.sourceSignature || '').trim(),
+            deletionKey: String(schedule?.deletionKey || '').trim(),
             windowDays: Number(schedule?.windowDays) || REMINDER_DEVICE_SCHEDULE_WINDOW_DAYS,
             updatedAt: String(schedule?.updatedAt || '').trim(),
             entries,
         };
     };
-    const __hasValidReminderDeviceScheduleEntries = (schedule) => Array.isArray(schedule?.entries)
-        && schedule.entries.some(it => {
-            const id = normalizeNotificationId(it?.id);
-            return id !== null && id >= 0;
-        });
     const __saveReminderDeviceScheduleRegistry = (registry) => {
         try {
             localStorage.setItem(REMINDER_DEVICE_SCHEDULE_REGISTRY_KEY, JSON.stringify(
                 (registry && typeof registry === 'object' && !Array.isArray(registry)) ? registry : {}
             ));
-        } catch (e) {}
+            return true;
+        } catch (e) { return false; }
     };
     const __setReminderDeviceRegistryEntry = (blockId, schedule) => {
         const id = String(blockId || '').trim();
         if (!id) return;
-        const registry = __getReminderDeviceScheduleRegistry();
+        const registry = __getReminderDeviceScheduleRegistry(true);
         const validEntries = Array.isArray(schedule?.entries)
             ? schedule.entries.filter(it => {
                 const nid = normalizeNotificationId(it?.id);
@@ -41856,6 +42287,7 @@ window.__setTomatoFloatState = function (payload) {
             registry[id] = {
                 planKey: String(schedule?.planKey || '').trim(),
                 sourceSignature: String(schedule?.sourceSignature || '').trim(),
+                deletionKey: String(schedule?.deletionKey || '').trim(),
                 updatedAt: String(schedule?.updatedAt || new Date().toISOString()).trim(),
                 entries: validEntries.map(it => ({
                     occurrenceKey: String(it?.occurrenceKey || '').trim(),
@@ -41863,51 +42295,32 @@ window.__setTomatoFloatState = function (payload) {
                     timeKey: String(it?.timeKey || '').trim(),
                     atMs: Number(it?.atMs) || 0,
                     id: normalizeNotificationId(it?.id),
+                    ...(it.cancelPending === true ? { cancelPending: true } : {}),
                     delayInSeconds: Number(it?.delayInSeconds) || 0,
                 })),
             };
         }
-        __saveReminderDeviceScheduleRegistry(registry);
+        return __saveReminderDeviceScheduleRegistry(registry);
     };
     async function __cleanupOrphanReminderDeviceSchedules(reminders = []) {
-        const registry = __getReminderDeviceScheduleRegistry();
-        const blockIds = new Set((Array.isArray(reminders) ? reminders : []).map(it => String(it?.blockId || '').trim()).filter(Boolean));
-        let changed = false;
-        for (const [blockId, schedule] of Object.entries(registry)) {
-            if (blockIds.has(blockId)) continue;
-            try { await __cancelReminderDeviceScheduleEntries(schedule?.entries); } catch (e) {}
-            delete registry[blockId];
-            changed = true;
+        const listed = new Set(reminders.map(it => it.blockId));
+        for (const id of Object.keys(__getReminderDeviceScheduleRegistry())) {
+            if (listed.has(id)) continue;
+            // Verify a missing ID independently of the short UI list. On a
+            // query/parse failure, keep the appointment and retry later.
+            try { await __syncReminderDeviceSchedule(id, null, { resolveTarget: true }); } catch (e) {}
         }
-        if (changed) __saveReminderDeviceScheduleRegistry(registry);
     }
-    const __getReminderDeviceScheduleMap = (reminder) => {
-        if (!reminder || typeof reminder !== 'object') return {};
-        const current = reminder.notificationSchedules;
-        if (!current || typeof current !== 'object' || Array.isArray(current)) {
-            reminder.notificationSchedules = {};
-        }
-        return reminder.notificationSchedules;
+
+    const __getLegacyReminderDeviceSchedule = (reminder) => {
+        const schedule = reminder?.notificationSchedules?.[SYNC_DEVICE_ID];
+        return schedule?.status === 'canceled' || schedule?.canceledAt ? null : schedule || null;
     };
-    const __getReminderDeviceSchedule = (reminder, deviceId = SYNC_DEVICE_ID) => {
-        const map = __getReminderDeviceScheduleMap(reminder);
-        const entry = map[String(deviceId || '').trim()];
-        return (entry && typeof entry === 'object') ? entry : null;
-    };
-    const __getReminderAllDeviceScheduleEntries = (reminder) => {
-        const map = __getReminderDeviceScheduleMap(reminder);
-        const result = [];
-        for (const [deviceId, schedule] of Object.entries(map)) {
-            const entries = Array.isArray(schedule?.entries)
-                ? schedule.entries.filter(it => {
-                    const id = normalizeNotificationId(it?.id);
-                    return id !== null && id >= 0;
-                })
-                : [];
-            if (entries.length === 0) continue;
-            result.push({ deviceId, schedule, entries });
-        }
-        return result;
+    const __getReminderDisplayedDeviceSchedules = (reminder) => {
+        const schedule = __getReminderCurrentDeviceRegistrySchedule(reminder?.blockId)
+            || __getLegacyReminderDeviceSchedule(reminder);
+        const entries = __getLiveReminderDeviceEntries(schedule);
+        return entries.length ? [{ deviceId: SYNC_DEVICE_ID, schedule, entries }] : [];
     };
     const __getReminderNotificationClientLabel = (deviceId, schedule) => {
         const safeDeviceId = String(deviceId || '').trim();
@@ -41928,17 +42341,6 @@ window.__setTomatoFloatState = function (payload) {
             return isOfficialMobileNotificationRuntime() ? __tt("timer.mobile") : __tt("timer.desktop");
         }
         return __tt("timer.unknownDevice");
-    };
-    const __setReminderDeviceSchedule = (reminder, entry, deviceId = SYNC_DEVICE_ID) => {
-        const key = String(deviceId || '').trim();
-        if (!key || !reminder || typeof reminder !== 'object') return null;
-        const map = __getReminderDeviceScheduleMap(reminder);
-        if (entry && typeof entry === 'object') {
-            map[key] = entry;
-            return map[key];
-        }
-        delete map[key];
-        return null;
     };
     const __buildReminderOccurrenceEntry = (at) => {
         const dt = toDateSafe(at);
@@ -42292,316 +42694,128 @@ window.__setTomatoFloatState = function (payload) {
             return id !== null && id >= 0;
         })
         : [];
-    const __doesReminderDeviceScheduleMatch = (schedule, planKey, targets) => {
-        if (!schedule || String(schedule.planKey || '').trim() !== String(planKey || '').trim()) return false;
-        const entries = __getValidReminderDeviceScheduleEntries(schedule);
-        const expected = new Set((targets || []).map((target) => String(target?.occurrenceKey || '').trim()).filter(Boolean));
-        if (entries.length !== expected.size) return false;
-        return entries.every((entry) => expected.has(String(entry?.occurrenceKey || '').trim()));
+    const REMINDER_CANCEL_ACK_KEY = 'tomato-reminder-device-canceled-v1';
+    const __readReminderCancelAcks = () => {
+        try { return JSON.parse(localStorage.getItem(REMINDER_CANCEL_ACK_KEY)) || {}; } catch (e) { return {}; }
     };
-    const __getReminderDeviceScheduleEntrySignature = (schedule) => JSON.stringify(
-        __getValidReminderDeviceScheduleEntries(schedule).map((entry) => [
-            String(entry?.occurrenceKey || '').trim(),
-            normalizeNotificationId(entry?.id),
-            Number(entry?.atMs) || 0,
-        ])
-    );
-    const __collectUniqueReminderDeviceScheduleEntries = (...schedules) => Array.from(new Map(
-        schedules.flatMap((schedule) => __getValidReminderDeviceScheduleEntries(schedule))
-            .map((entry) => [normalizeNotificationId(entry?.id), entry])
-    ).values());
+    const __reminderDeviceEntryKey = (entry) => `${entry.id}:${Number(entry.atMs) || 0}`;
+    const __getLiveReminderDeviceEntries = (schedule) => {
+        const acks = __readReminderCancelAcks();
+        return __getValidReminderDeviceScheduleEntries(schedule).filter(entry =>
+            (!entry.atMs || entry.atMs > Date.now()) && !(acks[__reminderDeviceEntryKey(entry)] > Date.now()));
+    };
+    const __mergeReminderDeviceEntries = (...schedules) => Array.from(new Map(schedules
+        .flatMap(__getLiveReminderDeviceEntries).map(entry => [__reminderDeviceEntryKey(entry), entry])).values());
     async function __cancelReminderDeviceScheduleEntries(entries) {
-        const arr = Array.isArray(entries) ? entries : [];
-        for (const it of arr) {
-            const id = normalizeNotificationId(it?.id);
-            if (id === null || id < 0) continue;
-            try { await cancelDeviceNotificationCompat(id); } catch (e) {}
-        }
-    }
-
-    const __isReminderDeviceScheduleEntryCompleted = (entry, completedSet) => {
-        if (!(completedSet instanceof Set) || !completedSet.size || !entry) return false;
-        const occurrenceKey = String(entry?.occurrenceKey || '').trim()
-            || __reminderOccurrenceKey(entry?.dateKey, entry?.timeKey);
-        return !!occurrenceKey && completedSet.has(occurrenceKey);
-    };
-
-    async function __cancelCompletedReminderDeviceScheduleEntries(reminder) {
-        const blockId = String(reminder?.blockId || '').trim();
-        const completedSet = __getReminderCompletedSet(reminder);
-        const result = { attrChanged: false, registryChanged: false, canceled: 0 };
-        if (!blockId || !completedSet.size) return result;
-        const completedById = new Map();
-
-        const splitCompletedEntries = (entries) => {
-            const src = Array.isArray(entries) ? entries : [];
-            if (!src.length) return { next: src, changed: false, canceled: 0 };
-            const next = [];
-            const completed = [];
-            for (const entry of src) {
-                if (__isReminderDeviceScheduleEntryCompleted(entry, completedSet)) completed.push(entry);
-                else next.push(entry);
-            }
-            if (!completed.length) return { next: src, changed: false, canceled: 0 };
-            completed.forEach((entry) => {
-                const id = normalizeNotificationId(entry?.id);
-                if (id !== null && id >= 0) completedById.set(id, entry);
-            });
-            return { next, changed: true, canceled: completed.length };
-        };
-
-        try {
-            const currentSchedule = __getReminderDeviceSchedule(reminder);
-            if (currentSchedule?.entries?.length) {
-                const filtered = splitCompletedEntries(currentSchedule.entries);
-                if (filtered.changed) {
-                    result.attrChanged = true;
-                    if (filtered.next.length) {
-                        __setReminderDeviceSchedule(reminder, { ...currentSchedule, entries: filtered.next });
-                    } else {
-                        __setReminderDeviceSchedule(reminder, null);
-                    }
-                }
-            }
-        } catch (e) {}
-
-        try {
-            const registry = __getReminderDeviceScheduleRegistry();
-            const registrySchedule = registry[blockId];
-            if (registrySchedule?.entries?.length) {
-                const filtered = splitCompletedEntries(registrySchedule.entries);
-                if (filtered.changed) {
-                    result.registryChanged = true;
-                    if (filtered.next.length) registry[blockId] = { ...registrySchedule, entries: filtered.next };
-                    else delete registry[blockId];
-                    __saveReminderDeviceScheduleRegistry(registry);
-                }
-            }
-        } catch (e) {}
-
-        if (completedById.size > 0) {
-            try { await __cancelReminderDeviceScheduleEntries(Array.from(completedById.values())); } catch (e) {}
-            result.canceled = completedById.size;
-        }
-
-        if (result.canceled > 0) {
-            try { Logger.info(`🧹 已取消 ${result.canceled} 个已完成提醒的预约通知`); } catch (e) {}
-        }
-        return result;
-    }
-
-    const __isReminderScheduleEntryOccurrence = (entry, occurrenceKey, dateKey, timeKey) => {
-        if (!entry || !occurrenceKey) return false;
-        const entryOccurrenceKey = String(entry?.occurrenceKey || '').trim();
-        if (entryOccurrenceKey && entryOccurrenceKey === occurrenceKey) return true;
-        return String(entry?.dateKey || '').trim() === String(dateKey || '').trim()
-            && String(entry?.timeKey || '').trim() === String(timeKey || '').trim();
-    };
-
-    async function __cancelReminderOccurrenceNotifications(blockId, dateKey, timeKey, reminder = null) {
-        const id = String(blockId || reminder?.blockId || '').trim();
-        const occurrenceKey = __reminderOccurrenceKey(dateKey, timeKey);
-        if (!id || !occurrenceKey) return false;
-
-        let changed = false;
-        const entriesToCancel = new Map();
-        const collectEntry = (entry) => {
-            const notificationId = normalizeNotificationId(entry?.id ?? entry);
-            if (notificationId !== null && notificationId >= 0) entriesToCancel.set(notificationId, { ...entry, id: notificationId });
-        };
-        const activeKey = __getReminderNotificationMapKey(id, dateKey, timeKey);
-        const activeIds = Array.isArray(__activeReminderNotificationIds.get(activeKey))
-            ? __activeReminderNotificationIds.get(activeKey).slice()
-            : [];
-        if (activeIds.length) {
-            activeIds.forEach(collectEntry);
-            __activeReminderNotificationIds.delete(activeKey);
-            changed = true;
-        }
-
-        const filterEntries = (entries) => {
-            const src = Array.isArray(entries) ? entries : [];
-            if (!src.length) return { next: src, changed: false };
-            const next = [];
-            const matched = [];
-            for (const entry of src) {
-                if (__isReminderScheduleEntryOccurrence(entry, occurrenceKey, dateKey, timeKey)) matched.push(entry);
-                else next.push(entry);
-            }
-            if (matched.length) {
-                matched.forEach(collectEntry);
-                return { next, changed: true };
-            }
-            return { next: src, changed: false };
-        };
-
-        try {
-            const registry = __getReminderDeviceScheduleRegistry();
-            const schedule = registry[id];
-            if (schedule?.entries?.length) {
-                const result = filterEntries(schedule.entries);
-                if (result.changed) {
-                    changed = true;
-                    if (result.next.length) registry[id] = { ...schedule, entries: result.next };
-                    else delete registry[id];
-                    __saveReminderDeviceScheduleRegistry(registry);
-                }
-            }
-        } catch (e) {}
-
-        if (reminder && typeof reminder === 'object') {
+        const failed = [];
+        const confirmed = [];
+        const acks = __readReminderCancelAcks();
+        const canceledIds = new Set();
+        for (const entry of entries) {
+            if (acks[__reminderDeviceEntryKey(entry)] > Date.now() || (entry.atMs && entry.atMs <= Date.now())) continue;
             try {
-                const scheduleMap = __getReminderDeviceScheduleMap(reminder);
-                for (const [deviceId, schedule] of Object.entries(scheduleMap)) {
-                    if (String(deviceId || '').trim() !== String(SYNC_DEVICE_ID || '').trim()) continue;
-                    if (!schedule?.entries?.length) continue;
-                    const result = filterEntries(schedule.entries);
-                    if (!result.changed) continue;
-                    changed = true;
-                    if (result.next.length) scheduleMap[deviceId] = { ...schedule, entries: result.next };
-                    else delete scheduleMap[deviceId];
+                if (canceledIds.has(entry.id) || await cancelDeviceNotificationCompat(entry.id)) {
+                    canceledIds.add(entry.id);
+                    confirmed.push(entry);
+                    continue;
                 }
             } catch (e) {}
+            failed.push(entry);
         }
-
-        if (entriesToCancel.size > 0) {
-            try { await __cancelReminderDeviceScheduleEntries(Array.from(entriesToCancel.values())); } catch (e) {}
+        if (confirmed.length) {
+            try {
+                const now = Date.now();
+                const latest = Object.fromEntries(Object.entries(__readReminderCancelAcks()).filter(([, until]) => until > now));
+                for (const entry of confirmed) latest[__reminderDeviceEntryKey(entry)] = Math.max(now, Number(entry.atMs) || 0) + REMINDER_DEVICE_SCHEDULE_RECORD_RETENTION_MS;
+                localStorage.setItem(REMINDER_CANCEL_ACK_KEY, JSON.stringify(latest));
+            } catch (e) {}
         }
+        return failed;
+    }
 
+    async function __cancelReminderOccurrenceNotifications(blockId, dateKey, timeKey) {
+        if (!blockId || !__reminderOccurrenceKey(dateKey, timeKey)) return false;
+        // Future appointments are reconciled against the committed reminder.
+        const key = __getReminderNotificationMapKey(blockId, dateKey, timeKey);
+        const activeIds = __activeReminderNotificationIds.get(key) || [];
+        const failed = [];
+        for (const id of activeIds) {
+            if (!await cancelDeviceNotificationCompat(id)) failed.push(id);
+        }
+        if (failed.length) __activeReminderNotificationIds.set(key, failed);
+        else __activeReminderNotificationIds.delete(key);
         try {
             if (reminderAudio) {
                 reminderAudio.pause();
                 reminderAudio.currentTime = 0;
             }
         } catch (e) {}
-        return changed;
+        return activeIds.length > failed.length;
     }
 
     async function __reconcileReminderDeviceSchedule(reminder, options = {}) {
-        // 🔧 修复：桌面端使用实时提醒模式，不预先预约系统通知
-        // 只有真正的移动端（手机/平板）才使用预先预约机制
-        // 不使用 shouldPreferDeviceNotificationBackend()，因为桌面端也可能返回 true
-        const isMobile = isMobileDevice();
-        if (!isMobile) {
-            // 桌面端：清理旧的预约（如果有的话）
-            // 避免修改提醒时间后，旧时间的提醒仍然触发
-            const existing = __getReminderDeviceSchedule(reminder);
-            if (existing?.entries?.length) {
-                try { await __cancelReminderDeviceScheduleEntries(existing.entries); } catch (e) {}
-                try { __setReminderDeviceSchedule(reminder, null); } catch (e) {}
-                try { __setReminderDeviceRegistryEntry(reminder?.blockId, null); } catch (e) {}
-                Logger.info('🧹 桌面端：已清理旧的预约');
-            }
-            return { changed: false, scheduled: 0, canceled: 0, reason: 'desktop-realtime-mode' };
-        }
-        
         const blockId = String(reminder?.blockId || '').trim();
-        if (!blockId) return { changed: false, scheduled: 0, canceled: 0, reason: 'missing-block-id' };
-        const existing = __getReminderDeviceSchedule(reminder);
-        const registrySchedule = __getReminderCurrentDeviceRegistrySchedule(blockId);
-        if (!shouldPreferDeviceNotificationBackend()) return { changed: false, scheduled: 0, canceled: 0, reason: 'unsupported-backend' };
-        if (!reminderSettings?.enabled || !reminderSettings?.systemNotificationEnabled) {
-            const entries = __collectUniqueReminderDeviceScheduleEntries(existing, registrySchedule);
-            if (entries.length) await __cancelReminderDeviceScheduleEntries(entries);
-            if (existing) __setReminderDeviceSchedule(reminder, null);
-            __setReminderDeviceRegistryEntry(blockId, null);
-            return { changed: !!existing, nativeChanged: entries.length > 0, scheduled: 0, canceled: entries.length, reason: 'disabled' };
+        const mobile = isMobileDevice();
+        if (!blockId || (mobile && !shouldPreferDeviceNotificationBackend())) return { changed: false };
+        const local = __getReminderCurrentDeviceRegistrySchedule(blockId);
+        const legacy = __getLegacyReminderDeviceSchedule(reminder);
+        const targets = mobile && isRemindersGloballyEnabled() && reminderSettings?.enabled && reminderSettings?.systemNotificationEnabled
+            ? __collectReminderScheduleTargets(reminder, options.now || new Date()) : [];
+        const planKey = targets.length ? __buildReminderSchedulePlanKey(reminder, targets) : '';
+        const sourceSignature = __getReminderDevicePlanMutationSignature(reminder);
+        const preferred = local || legacy;
+        const deletionKey = __reminderDeleteKey(blockId, reminder);
+        const keep = (preferred?.planKey === planKey
+            || preferred?.planKey?.startsWith(__buildReminderSchedulePlanKey(reminder, []))
+            || (preferred?.sourceSignature && preferred.sourceSignature === sourceSignature))
+            ? __getLiveReminderDeviceEntries(preferred).filter(entry =>
+                !entry.cancelPending && targets.some(target => target.occurrenceKey === entry.occurrenceKey && target.atMs === entry.atMs)) : [];
+        const keptIds = new Set(keep.map(entry => entry.id));
+        const obsolete = __mergeReminderDeviceEntries(local, legacy).filter(entry => !keptIds.has(entry.id));
+        if (local && local.planKey === planKey && local.deletionKey === deletionKey
+            && keep.length === targets.length && keep.length === local.entries.length && !obsolete.length) return { changed: false };
+        if (!local && !legacy && !targets.length) return { changed: false };
+        const failed = await __cancelReminderDeviceScheduleEntries(obsolete);
+        const next = { planKey, sourceSignature, deletionKey, updatedAt: preferred?.updatedAt,
+            entries: [...keep, ...failed.map(entry => ({ ...entry, cancelPending: true }))] };
+        // Do not replace an appointment until the obsolete native one was canceled.
+        if (failed.length) {
+            __setReminderDeviceRegistryEntry(blockId, next);
+            return { changed: false };
         }
-        const targets = __collectReminderScheduleTargets(reminder, options.now || new Date());
-        if (!reminder?.enabled || targets.length === 0) {
-            const entries = __collectUniqueReminderDeviceScheduleEntries(existing, registrySchedule);
-            if (entries.length) await __cancelReminderDeviceScheduleEntries(entries);
-            if (existing) __setReminderDeviceSchedule(reminder, null);
-            __setReminderDeviceRegistryEntry(blockId, null);
-            return { changed: !!existing, nativeChanged: entries.length > 0, scheduled: 0, canceled: entries.length, reason: 'no-targets' };
-        }
-
-        const planKey = __buildReminderSchedulePlanKey(reminder, targets);
-        const registryMatches = __doesReminderDeviceScheduleMatch(registrySchedule, planKey, targets);
-        const existingMatches = __doesReminderDeviceScheduleMatch(existing, planKey, targets);
-        if (registryMatches) {
-            const metadataChanged = !existingMatches
-                || __getReminderDeviceScheduleEntrySignature(existing) !== __getReminderDeviceScheduleEntrySignature(registrySchedule);
-            if (metadataChanged) {
-                __setReminderDeviceSchedule(reminder, {
-                    ...(existing && typeof existing === 'object' ? existing : {}),
-                    ...registrySchedule,
-                    entries: __getValidReminderDeviceScheduleEntries(registrySchedule).slice(),
-                });
-            }
-            return {
-                changed: metadataChanged,
-                nativeChanged: false,
-                scheduled: 0,
-                canceled: 0,
-                reason: metadataChanged ? 'registry-restored' : 'unchanged',
-            };
-        }
-        if (existingMatches && !__hasValidReminderDeviceScheduleEntries(registrySchedule)) {
-            __setReminderDeviceRegistryEntry(blockId, existing);
-            return { changed: false, nativeChanged: false, scheduled: 0, canceled: 0, reason: 'registry-seeded' };
-        }
-
-        const entriesToCancel = __collectUniqueReminderDeviceScheduleEntries(existing, registrySchedule);
-        if (entriesToCancel.length > 0) await __cancelReminderDeviceScheduleEntries(entriesToCancel);
-        const canceled = entriesToCancel.length;
-
-        const scheduledEntries = [];
+        if (!__setReminderDeviceRegistryEntry(blockId, next)) return { changed: false };
+        let scheduled = 0;
         for (const target of targets) {
             const nowMs = Date.now();
-            if (!Number.isFinite(target?.atMs) || target.atMs < nowMs) continue;
+            if (target.atMs <= nowMs || keep.some(entry => entry.occurrenceKey === target.occurrenceKey)) continue;
             const delayInSeconds = Math.max(1, Math.ceil((target.atMs - nowMs) / 1000));
-            const notificationId = await sendDeviceNotificationCompat(__getReminderNotificationTitle(), __getReminderNotificationBody(reminder), {
-                channel: DEVICE_NOTIFICATION_CHANNEL,
-                delayInSeconds
-            });
-            const id = normalizeNotificationId(notificationId);
+            const id = normalizeNotificationId(await sendDeviceNotificationCompat(__getReminderNotificationTitle(), __getReminderNotificationBody(reminder), {
+                channel: DEVICE_NOTIFICATION_CHANNEL, delayInSeconds,
+            }));
             if (id === null || id < 0) continue;
-            scheduledEntries.push({
-                occurrenceKey: target.occurrenceKey,
-                dateKey: target.dateKey,
-                timeKey: target.timeKey,
-                atMs: target.atMs,
-                id,
-                delayInSeconds,
-            });
+            next.updatedAt = new Date().toISOString();
+            next.entries.push({ ...target, id, delayInSeconds });
+            if (!__setReminderDeviceRegistryEntry(blockId, next)) {
+                await __cancelReminderDeviceScheduleEntries([{ ...target, id }]);
+                break;
+            }
+            scheduled += 1;
         }
-
-        const nextSchedule = {
-            planKey,
-            sourceSignature: __getReminderDevicePlanMutationSignature(reminder),
-            windowDays: REMINDER_DEVICE_SCHEDULE_WINDOW_DAYS,
-            updatedAt: new Date().toISOString(),
-            entries: scheduledEntries,
-        };
-        __setReminderDeviceSchedule(reminder, nextSchedule);
-        __setReminderDeviceRegistryEntry(blockId, nextSchedule);
-        return { changed: true, nativeChanged: scheduledEntries.length > 0 || canceled > 0, scheduled: scheduledEntries.length, canceled, reason: 'updated' };
+        return { changed: scheduled > 0 || obsolete.length > 0 || (!local && keep.length > 0) };
     }
     const __reminderDeviceScheduleSyncFlights = new Map();
     async function __syncReminderDeviceScheduleOnce(blockId, reminderData, options = {}) {
         const id = String(blockId || reminderData?.blockId || '').trim();
         if (!id) return false;
-        const reminder = reminderData ? { ...reminderData, blockId: id } : await getBlockReminder(id);
-        if (!reminder) return false;
-        const completedCleanup = await __cancelCompletedReminderDeviceScheduleEntries(reminder);
-        const result = await __reconcileReminderDeviceSchedule(reminder, options);
-        if (!result.changed && !completedCleanup.attrChanged) return false;
-        return await saveBlockReminder(id, reminder, {
-            skipReminderScheduleSync: true,
-            skipSiyuanSync: true,
-            skipWechatReconcile: true,
-            skipReminderUpdatedEvent: true,
-            skipTaskAttrUpdatedEvent: true,
-            taskAttrEventExtra: { scheduleMetadataOnly: true },
-        });
+        const reminder = options.clear ? null : (reminderData || await __readReminderForDevice(id, options));
+        if (!reminder) return await __clearReminderDeviceSchedule(id, reminderData);
+        return (await __reconcileReminderDeviceSchedule(reminder, options)).changed;
     }
     async function __syncReminderDeviceSchedule(blockId, reminderData, options = {}) {
         const id = String(blockId || reminderData?.blockId || '').trim();
         if (!id) return false;
         const active = __reminderDeviceScheduleSyncFlights.get(id);
-        if (active) return await active;
-        const flight = __syncReminderDeviceScheduleOnce(id, reminderData, options);
+        const flight = Promise.resolve(active).catch(() => {}).then(() => __syncReminderDeviceScheduleOnce(id, active && !options.clear ? null : reminderData, options));
         __reminderDeviceScheduleSyncFlights.set(id, flight);
         try {
             return await flight;
@@ -42609,132 +42823,91 @@ window.__setTomatoFloatState = function (payload) {
             if (__reminderDeviceScheduleSyncFlights.get(id) === flight) __reminderDeviceScheduleSyncFlights.delete(id);
         }
     }
-    async function __clearReminderDeviceSchedule(blockId, reminderData, options = {}) {
-        const id = String(blockId || reminderData?.blockId || '').trim();
-        if (!id) return false;
-        const reminder = reminderData ? { ...reminderData, blockId: id } : await getBlockReminder(id);
-        if (!reminder) return false;
-        const existing = __getReminderDeviceSchedule(reminder);
-        if (existing) {
-            try {
-                await __retainReminderDeviceScheduleRecords(id, { [SYNC_DEVICE_ID]: existing }, 'manual-clear-current-device', {
-                    sourcePlanKey: String(existing?.planKey || '').trim(),
-                    includeLocalRegistry: false,
-                });
-            } catch (e) {}
-        }
-        const validExistingEntries = Array.isArray(existing?.entries)
-            ? existing.entries.filter(it => {
-                const nid = normalizeNotificationId(it?.id);
-                return nid !== null && nid >= 0;
-            })
-            : [];
-        if (validExistingEntries.length > 0) {
-            await __cancelReminderDeviceScheduleEntries(validExistingEntries);
-        }
-        __setReminderDeviceSchedule(reminder, null);
-        __setReminderDeviceRegistryEntry(id, null);
-        return await saveBlockReminder(id, reminder, {
-            skipReminderScheduleSync: true,
-            skipSiyuanSync: true,
-            skipWechatReconcile: true,
-            skipReminderUpdatedEvent: true,
-            skipTaskAttrUpdatedEvent: true,
-            taskAttrEventExtra: { scheduleMetadataOnly: true },
-        });
-    }
 
-    async function __clearReminderAllDeviceScheduleRecords(blockId, reminderData, options = {}) {
-        const id = String(blockId || reminderData?.blockId || '').trim();
-        if (!id) return false;
-        const reminder = reminderData ? { ...reminderData, blockId: id } : await getBlockReminder(id);
-        if (!reminder) return false;
-        const map = __sanitizeReminderNotificationSchedules(reminder.notificationSchedules);
-        try {
-            await __retainReminderDeviceScheduleRecords(id, map, 'manual-clear-all-devices', {
-                sourcePlanKey: __getReminderDevicePlanMutationSignature(reminder),
-                includeLocalRegistry: false,
-            });
-        } catch (e) {}
-        for (const schedule of Object.values(map || {})) {
-            const entries = Array.isArray(schedule?.entries) ? schedule.entries : [];
-            if (entries.length > 0) {
-                await __cancelReminderDeviceScheduleEntries(entries);
-            }
-        }
-        reminder.notificationSchedules = {};
-        __setReminderDeviceRegistryEntry(id, null);
-        return await saveBlockReminder(id, reminder, {
-            skipReminderScheduleSync: true,
-            skipSiyuanSync: true,
-            skipWechatReconcile: true,
-            skipReminderUpdatedEvent: true,
-            skipTaskAttrUpdatedEvent: true,
-            taskAttrEventExtra: { scheduleMetadataOnly: true },
-        });
+    async function __clearReminderDeviceSchedule(blockId, reminder) {
+        const id = String(blockId || reminder?.blockId || '').trim();
+        if (!id || (isMobileDevice() && !shouldPreferDeviceNotificationBackend())) return false;
+        const local = __getReminderCurrentDeviceRegistrySchedule(id);
+        const entries = __mergeReminderDeviceEntries(local, __getLegacyReminderDeviceSchedule(reminder));
+        const failed = await __cancelReminderDeviceScheduleEntries(entries);
+        const saved = __setReminderDeviceRegistryEntry(id, failed.length ? { ...local, planKey: '', sourceSignature: '',
+            entries: failed.map(entry => ({ ...entry, cancelPending: true })) } : null);
+        return saved && failed.length === 0;
     }
 
     let __allReminderDeviceSchedulesFlight = null;
-    async function __syncAllReminderDeviceSchedules(forceRefresh = false, options = {}) {
-        if (__allReminderDeviceSchedulesFlight) return await __allReminderDeviceSchedulesFlight;
-        __allReminderDeviceSchedulesFlight = (async () => {
-            try { await __reconcileReminderScheduleRecordLedger(); } catch (e) {}
-            if (!shouldPreferDeviceNotificationBackend()) return;
-            if (!reminderSettings?.enabled || !reminderSettings?.systemNotificationEnabled) return;
-            const reminders = await queryAllReminderBlocks(forceRefresh, { flush: forceRefresh });
-            for (const reminder of (reminders || [])) {
-                try { await __syncReminderDeviceSchedule(reminder.blockId, reminder, options); } catch (e) {}
+    async function __syncAllReminderDeviceSchedules(options = {}) {
+        const active = __allReminderDeviceSchedulesFlight;
+        if (active && !options.refreshDeletions) return await active;
+        const flight = Promise.resolve(active).catch(() => {}).then(async () => {
+            const reminders = await queryAllReminderBlocks(false, {
+                limit: 20000, ...options, includeDeleted: true, requireSnapshot: true,
+                skipDamagedRows: true,
+            });
+            if (shouldPreferDeviceNotificationBackend()) {
+                try { await __reconcileReminderScheduleRecordLedger(); } catch (e) {}
             }
-            try { await __cleanupOrphanReminderDeviceSchedules(reminders); } catch (e) {}
-        })();
-        try {
-            return await __allReminderDeviceSchedulesFlight;
-        } finally {
-            __allReminderDeviceSchedulesFlight = null;
+            if (!isMobileDevice() || shouldPreferDeviceNotificationBackend()) {
+                for (const reminder of reminders) {
+                    const refreshFromTaskAttrs = __getReminderRepeatMode(reminder) === REMINDER_REPEAT_MODE_FOLLOW_TASK;
+                    try {
+                        await __syncReminderDeviceSchedule(reminder.blockId, refreshFromTaskAttrs ? null : reminder,
+                            refreshFromTaskAttrs ? { resolveTarget: true } : undefined);
+                    } catch (e) {}
+                }
+                await __cleanupOrphanReminderDeviceSchedules(reminders);
+            }
+            return reminders.filter(reminder => !reminder.reminderDeleted);
+        });
+        __allReminderDeviceSchedulesFlight = flight;
+        try { return await flight; } finally {
+            if (__allReminderDeviceSchedulesFlight === flight) __allReminderDeviceSchedulesFlight = null;
         }
-    }
-    async function __syncReminderDeviceSchedulesFromList(reminders) {
-        try { await __reconcileReminderScheduleRecordLedger(); } catch (e) {}
-        if (!shouldPreferDeviceNotificationBackend()) return;
-        for (const reminder of (reminders || [])) {
-            try { await __syncReminderDeviceSchedule(reminder.blockId, reminder); } catch (e) {}
-        }
-        try { await __cleanupOrphanReminderDeviceSchedules(reminders); } catch (e) {}
     }
 
     let __reminderSyncEndScheduleReconcileBound = false;
-    let __reminderSyncEndScheduleReconcileRunning = false;
     let __reminderSyncEndScheduleReconcileEventBus = null;
     let __reminderSyncEndScheduleReconcileHandler = null;
+    const __reminderSyncEndScheduleReconcileTimers = new Set();
+    function __scheduleReminderSyncEndReconcileRetries() {
+        for (const delayMs of [700, 2200]) {
+            const timer = setTimeout(() => {
+                __reminderSyncEndScheduleReconcileTimers.delete(timer);
+                if (__tomatoDestroyed) return;
+                __syncAllReminderDeviceSchedules({ flush: true, refreshDeletions: true }).catch(() => {});
+            }, delayMs);
+            __reminderSyncEndScheduleReconcileTimers.add(timer);
+        }
+    }
     function installReminderSyncEndScheduleReconcile() {
         if (__reminderSyncEndScheduleReconcileBound) return;
         const eventBus = __getPluginInstance?.()?.eventBus;
         if (!eventBus || typeof eventBus.on !== 'function') return;
         __reminderSyncEndScheduleReconcileHandler = () => {
-            if (__tomatoDestroyed || __reminderSyncEndScheduleReconcileRunning) return;
-            if (!isRemindersGloballyEnabled()) return;
-            __reminderSyncEndScheduleReconcileRunning = true;
+            if (__tomatoDestroyed) return;
             Promise.resolve().then(async () => {
-                const reminders = await queryAllReminderBlocks(false, { flush: true });
-                if (shouldPreferDeviceNotificationBackend()) await __syncReminderDeviceSchedulesFromList(reminders);
+                const reminders = await __syncAllReminderDeviceSchedules({ flush: true, refreshDeletions: true });
                 if (reminderSettings?.wechatEnabled) scheduleWechatReminderReconcile('sync-end');
                 try { __invalidateReminderDockCache(); } catch (e) {}
                 try { refreshReminderDockPanel(); } catch (e) {}
                 try { await updateReminderBadge(reminders); } catch (e) {}
-            }).catch(() => {}).finally(() => {
-                __reminderSyncEndScheduleReconcileRunning = false;
-            });
+                __scheduleReminderSyncEndReconcileRetries();
+            }).catch(() => {});
         };
         __reminderSyncEndScheduleReconcileEventBus = eventBus;
         eventBus.on('sync-end', __reminderSyncEndScheduleReconcileHandler);
         __reminderSyncEndScheduleReconcileBound = true;
     }
+
     function uninstallReminderSyncEndScheduleReconcile() {
+        for (const timer of __reminderSyncEndScheduleReconcileTimers) {
+            try { clearTimeout(timer); } catch (e) {}
+        }
+        __reminderSyncEndScheduleReconcileTimers.clear();
         try {
             __reminderSyncEndScheduleReconcileEventBus?.off?.('sync-end', __reminderSyncEndScheduleReconcileHandler);
         } catch (e) {}
         __reminderSyncEndScheduleReconcileBound = false;
-        __reminderSyncEndScheduleReconcileRunning = false;
         __reminderSyncEndScheduleReconcileEventBus = null;
         __reminderSyncEndScheduleReconcileHandler = null;
     }
@@ -42774,7 +42947,7 @@ window.__setTomatoFloatState = function (payload) {
         __reminderOccurrenceMutations.set(key, tail);
         return result;
     };
-    const __advanceReminderCompletionCycle = (reminder, dateKey) => {
+    const __advanceReminderCompletionCycle = (reminder, dateKey, advancedAt = new Date().toISOString()) => {
         if (__getReminderRepeatMode(reminder) !== REMINDER_REPEAT_MODE_MANUAL || reminder?.trigger !== 'complete' || reminder.interval === 'once') return;
         if (__getReminderCompletionDateKey(reminder) !== dateKey) return;
         const times = Array.from(new Set((reminder.times || []).map((value) => __parseTime(value)?.key).filter(Boolean)));
@@ -42784,15 +42957,14 @@ window.__setTomatoFloatState = function (payload) {
         const before = __normalizeReminderTaskRepeatState(reminder.repeatState);
         const entries = reminder.completedOccurrences.filter((entry) => entry.date === dateKey && Number(entry.occurrenceNumber || before.occurrenceCount) === before.occurrenceCount);
         const last = entries.slice().sort((left, right) => Date.parse(right.doneAt) - Date.parse(left.doneAt))[0];
-        if (!last?.doneAt) return;
-        const completedDate = formatDateKey(new Date(last.doneAt));
+        const completedDate = last?.doneAt ? last.completionDateKey || formatDateKey(new Date(last.doneAt)) : dateKey;
         const nextDate = __monthRepeatCore.afterCompletion({ type: reminder.interval, every: __getReminderEvery(reminder), until: reminder.endDate || '' }, completedDate);
-        last.repeatStateBefore = before;
+        if (last?.doneAt) last.repeatStateBefore = before;
         reminder.repeatState = {
             ...before,
             occurrenceCount: before.occurrenceCount + 1,
-            lastCompletedAt: last.doneAt,
-            lastAdvancedAt: new Date().toISOString(),
+            lastCompletedAt: last?.doneAt || before.lastCompletedAt,
+            lastAdvancedAt: advancedAt,
             lastInstanceStart: dateKey,
             lastInstanceDue: nextDate,
         };
@@ -42850,9 +43022,7 @@ window.__setTomatoFloatState = function (payload) {
                     taskOccurrenceId, completionId: completion.completionId || '', completedAt: completion.completedAt,
                 },
             });
-            if (!saved) return false;
-            try { await __syncReminderDeviceSchedule(blockId, await getBlockReminder(blockId), { silent: true }); } catch (e) {}
-            return true;
+            return saved;
         });
     };
 
@@ -42879,7 +43049,6 @@ window.__setTomatoFloatState = function (payload) {
                 if (completionBased && __getReminderCompletionDateKey(existing) !== dateKey) return __getReminderCompletedSet(existing).has(k);
                 if (completionBased && !(existing.times || []).some((value) => __parseTime(value)?.key === timeKey)) return false;
                 if (completionBased && __getReminderExcludedSet(existing).has(k)) return true;
-                const scheduleRecordSnapshot = existing.notificationSchedules || {};
                 const next = { ...existing };
                 const arr = Array.isArray(next.completedOccurrences) ? next.completedOccurrences.map((entry) => ({ ...entry })) : [];
                 const set = __getReminderCompletedSet(next);
@@ -42889,17 +43058,11 @@ window.__setTomatoFloatState = function (payload) {
                 next.completedOccurrences = arr.slice(0, completionBased ? Math.max(30, (next.times?.length || 1) * 2) : 30);
                 if (completionBased) __advanceReminderCompletionCycle(next, dateKey);
                 next.updatedAt = new Date().toISOString();
-                try { await __cancelReminderOccurrenceNotifications(blockId, dateKey, timeKey, next); } catch (e) {}
-                const ok = await saveBlockReminder(blockId, next);
+                const ok = await saveBlockReminder(blockId, next, {
+                    occurrenceMutation: { action: 'complete', date: dateKey, time: timeKey, reminder: existing },
+                });
                 if (ok) {
-                    try {
-                        await __retainReminderDeviceScheduleRecords(blockId, scheduleRecordSnapshot, 'occurrence-completed', {
-                            occurrenceKeys: [k],
-                            sourcePlanKey: __getReminderDevicePlanMutationSignature(existing),
-                            includeLocalRegistry: false,
-                        });
-                    } catch (e) {}
-                    try { await __syncReminderDeviceSchedule(blockId, next, { silent: true }); } catch (e) {}
+                    try { await __cancelReminderOccurrenceNotifications(blockId, dateKey, timeKey); } catch (e) {}
                     try { refreshReminderDockPanel(); } catch (e) {}
                     try { updateReminderBadge(); } catch (e) {}
                     committed = { existing, next };
@@ -42924,8 +43087,9 @@ window.__setTomatoFloatState = function (payload) {
             const completionBased = existing.trigger === 'complete';
             const occurrenceNumber = completionBased ? __normalizeReminderTaskRepeatState(existing.repeatState).occurrenceCount : 0;
             if (completionBased && options.occurrenceNumber && Number(options.occurrenceNumber) !== occurrenceNumber) return true;
+            if (completionBased && (__getReminderCompletionDateKey(existing) !== dateKey
+                || !(existing.times || []).some(value => __parseTime(value)?.key === timeKey))) return false;
             if (__getReminderExcludedSet(existing).has(occurrenceKey)) return true;
-            const scheduleRecordSnapshot = existing.notificationSchedules || {};
             const next = {
                 ...existing,
                 excludedOccurrences: [
@@ -42940,8 +43104,8 @@ window.__setTomatoFloatState = function (payload) {
                 updatedAt: new Date().toISOString(),
             };
             __advanceReminderCompletionCycle(next, dateKey);
-            try { await __cancelReminderOccurrenceNotifications(blockId, dateKey, timeKey, next); } catch (e) {}
             const ok = await saveBlockReminder(blockId, next, {
+                occurrenceMutation: { action: 'skip', date: dateKey, time: timeKey, reminder: existing },
                 taskAttrEventExtra: {
                     action: 'occurrence-delete',
                     source: 'tomato-reminder-occurrence-delete',
@@ -42949,13 +43113,7 @@ window.__setTomatoFloatState = function (payload) {
                 },
             });
             if (ok) {
-                try {
-                    await __retainReminderDeviceScheduleRecords(blockId, scheduleRecordSnapshot, 'occurrence-removed', {
-                        occurrenceKeys: [occurrenceKey],
-                        sourcePlanKey: __getReminderDevicePlanMutationSignature(existing),
-                        includeLocalRegistry: false,
-                    });
-                } catch (e) {}
+                try { await __cancelReminderOccurrenceNotifications(blockId, dateKey, timeKey); } catch (e) {}
                 try { refreshReminderDockPanel(); } catch (e) {}
                 try { updateReminderBadge(); } catch (e) {}
             }
@@ -43104,6 +43262,9 @@ window.__setTomatoFloatState = function (payload) {
                     if (checkpoint) next.repeatState = { ...__normalizeReminderTaskRepeatState(checkpoint.repeatStateBefore), lastInstanceDue: dateKey };
                 }
                 const ok = await saveBlockReminder(blockId, next, {
+                    occurrenceMutation: { action: 'undo', date: dateKey, time: timeKey, reminder: existing,
+                        cycle: completionBased ? `${Number(removed.occurrenceNumber) || existing.repeatState.occurrenceCount}:${dateKey}` : '',
+                    },
                     taskAttrEventExtra: {
                         action: 'uncomplete',
                         source: 'tomato-reminder-uncomplete',
@@ -43114,7 +43275,6 @@ window.__setTomatoFloatState = function (payload) {
                     if (ownerToRestore) {
                         committedOwner = { reminder: next, owner: ownerToRestore };
                     }
-                    try { await __syncReminderDeviceSchedule(blockId, next, { silent: true }); } catch (e) {}
                     try { refreshReminderDockPanel(); } catch (e) {}
                     try { updateReminderBadge(); } catch (e) {}
                 }
@@ -43224,6 +43384,7 @@ window.__setTomatoFloatState = function (payload) {
     function showReminderDialog(blockId, blockName, existingReminder, taskContextInput = null, options = {}) {
         document.getElementById('tomato-reminder-dialog')?.remove();
         document.getElementById('tomato-reminder-backdrop')?.remove();
+        ensureReminderDialogStyles();
         const dialogOptions = (options && typeof options === 'object') ? options : {};
         const isDraftMode = dialogOptions.draft === true;
         let resolveDraftResult = null;
@@ -43236,19 +43397,48 @@ window.__setTomatoFloatState = function (payload) {
             draftResultSettled = true;
             try { resolveDraftResult?.(result); } catch (e) {}
         };
-        
-        const isMobile = isMobileDevice();
-        const backdrop = document.createElement('div');
+
+        // DOM helpers. Appearance lives in ensureReminderDialogStyles(); visibility,
+        // labels and selection are derived from the draft state in syncControls().
+        const el = (tag, className = '', text = '') => {
+            const node = document.createElement(tag);
+            if (className) node.className = className;
+            if (text) node.textContent = text;
+            if (tag === 'button') node.type = 'button';
+            return node;
+        };
+        const createField = (labelText) => {
+            const field = el('div', 'tomato-rd-field');
+            const label = el('div', 'tomato-rd-label', labelText);
+            field.appendChild(label);
+            return { field, label };
+        };
+        const createChoices = (className, choices, onPick, ariaLabel) => {
+            const group = el('div', className);
+            group.setAttribute('role', 'group');
+            group.setAttribute('aria-label', ariaLabel);
+            choices.forEach(([value, text]) => {
+                const button = el('button', '', text);
+                button.dataset.value = String(value);
+                button.onclick = () => onPick(value);
+                group.appendChild(button);
+            });
+            return group;
+        };
+        const markSelected = (group, isSelected) => Array.from(group.children).forEach((child) => {
+            const selected = !!isSelected(child.dataset.value);
+            child.classList.toggle('is-selected', selected);
+            child.setAttribute('aria-pressed', String(selected));
+        });
+        const setVisible = (node, visible) => { node.hidden = !visible; };
+
+        const backdrop = el('div');
         backdrop.id = 'tomato-reminder-backdrop';
-        backdrop.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.4);z-index:2147483647;display:flex;align-items:center;justify-content:center;';
-        
-        const dialog = document.createElement('div');
+        const dialog = el('div', isMobileDevice() ? 'is-mobile' : '');
         dialog.id = 'tomato-reminder-dialog';
-        if (isMobile) {
-            dialog.style.cssText = 'position:fixed;left:0;right:0;bottom:0;background:var(--b3-theme-background);border-radius:16px 16px 0 0;box-shadow:0 -4px 20px rgba(0,0,0,0.25);z-index:2147483648;padding:20px;width:100%;max-height:90vh;display:flex;flex-direction:column;color:var(--b3-theme-on-background);box-sizing:border-box;overflow-x:hidden;';
-        } else {
-            dialog.style.cssText = 'background:var(--b3-theme-background);border:1px solid var(--b3-theme-surface-light);border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,0.3);z-index:2147483648;padding:24px;width:90vw;max-width:480px;max-height:85vh;display:flex;flex-direction:column;color:var(--b3-theme-on-background);box-sizing:border-box;';
-        }
+        dialog.tabIndex = -1;
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
 
         const closeDialog = (result = null) => {
             try { backdrop.remove(); } catch (e) {}
@@ -43256,41 +43446,7 @@ window.__setTomatoFloatState = function (payload) {
             if (isDraftMode) settleDraftResult(result || { action: 'cancel' });
         };
 
-        const titleRow = document.createElement('div');
-        titleRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;';
-        const titleSpacer = document.createElement('div');
-        titleSpacer.style.cssText = 'width:32px;height:32px;flex:0 0 32px;';
-        const title = document.createElement('div');
-        title.textContent = existingReminder ? __tt("timer.editwarnings") : __tt("timer.addReminder");
-        title.style.cssText = 'flex:1 1 auto;font-size:18px;font-weight:600;text-align:center;';
-        const closeBtn = document.createElement('button');
-        closeBtn.type = 'button';
-        closeBtn.textContent = '×';
-        closeBtn.setAttribute('aria-label', __tt("common.close"));
-        closeBtn.style.cssText = 'width:32px;height:32px;flex:0 0 32px;border:none;border-radius:8px;background:transparent;color:var(--b3-theme-on-background);cursor:pointer;font-size:22px;line-height:32px;padding:0;';
-        closeBtn.onclick = () => closeDialog();
-        titleRow.appendChild(titleSpacer);
-        titleRow.appendChild(title);
-        titleRow.appendChild(closeBtn);
-        dialog.appendChild(titleRow);
-        
-        const content = document.createElement('div');
-        content.style.cssText = 'flex:1;overflow-y:auto;';
-        
-        const nameSection = document.createElement('div');
-        nameSection.style.cssText = 'margin-bottom:16px;';
-        const nameLabel = document.createElement('div');
-        nameLabel.textContent = __tt("timer.taskName");
-        nameLabel.style.cssText = 'font-size:14px;font-weight:500;margin-bottom:8px;';
-        nameSection.appendChild(nameLabel);
-        const nameInput = document.createElement('input');
-        nameInput.type = 'text';
-        nameInput.placeholder = __tt("timer.forExampleCompleteDailyReview");
-        nameInput.value = String(existingReminder?.blockName || blockName || '').trim();
-        nameInput.style.cssText = 'width:100%;padding:10px 12px;border:1px solid var(--b3-theme-surface-light);border-radius:6px;background:var(--b3-theme-surface);color:var(--b3-theme-on-background);font-size:14px;box-sizing:border-box;';
-        nameSection.appendChild(nameInput);
-        content.appendChild(nameSection);
-
+        // ---- Draft state ----
         const taskContext = {
             taskStartDate: __normalizeReminderDateKey(taskContextInput?.taskStartDate || existingReminder?.taskStartDate || ''),
             taskCompletionTime: __normalizeReminderDateKey(taskContextInput?.taskCompletionTime || existingReminder?.taskCompletionTime || ''),
@@ -43298,62 +43454,21 @@ window.__setTomatoFloatState = function (payload) {
             taskRepeatState: __normalizeReminderTaskRepeatState(taskContextInput?.taskRepeatState || existingReminder?.taskRepeatState || ''),
         };
         const hasTaskRepeat = !!taskContext.taskRepeatRule?.enabled;
-        const taskOwned = dialogOptions.taskOwned === true || dialogOptions.defaultSyncTaskDone === true;
+        let followDateScope = '';
+        let repeatDateBaseline = '';
+        const initialName = String(existingReminder?.blockName || blockName || '').trim();
         const __semanticTitleSuggestion = (!existingReminder && reminderSettings?.semanticTitleTimeEnabled)
-            ? __semanticExtractReminderSuggestion(nameInput.value, new Date())
+            ? __semanticExtractReminderSuggestion(initialName, new Date())
             : null;
         let repeatMode = __resolveReminderDialogRepeatMode(existingReminder, dialogOptions);
-        if (repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK) {
-            nameInput.value = String(blockName || existingReminder?.blockContent || nameInput.value || __tt("timer.task")).trim() || __tt("timer.task");
-        }
         const rawInitialInterval = __normalizeReminderInterval(existingReminder?.interval || __semanticTitleSuggestion?.interval || 'once');
-        const initialInterval = repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK && hasTaskRepeat
-            ? __normalizeReminderInterval(taskContext.taskRepeatRule.type || 'once')
-            : rawInitialInterval;
-
-        const repeatModeSection = document.createElement('div');
-        repeatModeSection.style.cssText = 'margin-bottom:16px;';
-        const repeatModeLabel = document.createElement('div');
-        repeatModeLabel.textContent = __tt("timer.repeatSource");
-        repeatModeLabel.style.cssText = 'font-size:14px;font-weight:500;margin-bottom:8px;';
-        repeatModeSection.appendChild(repeatModeLabel);
-        const repeatModeSelect = document.createElement('select');
-        repeatModeSelect.style.cssText = 'width:100%;padding:10px 12px;border:1px solid var(--b3-theme-surface-light);border-radius:10px;background:var(--b3-theme-surface);color:var(--b3-theme-on-background);font-size:14px;box-sizing:border-box;';
-        repeatModeSelect.innerHTML = `
-            <option value="${REMINDER_REPEAT_MODE_MANUAL}" ${repeatMode === REMINDER_REPEAT_MODE_MANUAL ? 'selected' : ''}>${__tt("timer.standaloneReminderrepeat")}</option>
-            <option value="${REMINDER_REPEAT_MODE_FOLLOW_TASK}" ${repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK ? 'selected' : ''}>${hasTaskRepeat ? __tt("timer.followTaskrepeat") : __tt("timer.followTask")}</option>
-        `;
-        repeatModeSelect.onchange = () => {
-            const previousMode = repeatMode;
-            repeatMode = __normalizeReminderRepeatMode(repeatModeSelect.value, REMINDER_REPEAT_MODE_MANUAL);
-            try { syncDraftFromTaskOnFollow(previousMode); } catch (e) {}
-            try { syncRepeatModeVisibility(); } catch (e) {}
-            try { updateNextInfo(); } catch (e) {}
-        };
-        repeatModeSection.appendChild(repeatModeSelect);
-        const repeatModeHint = document.createElement('div');
-        repeatModeHint.style.cssText = 'margin-top:6px;font-size:11px;color:var(--b3-theme-on-surface-light);line-height:1.45;';
-        repeatModeSection.appendChild(repeatModeHint);
-        content.appendChild(repeatModeSection);
-        
-        const intervalSection = document.createElement('div');
-        intervalSection.style.cssText = 'margin-bottom:20px;';
-        const intervalLabel = document.createElement('div');
-        intervalLabel.textContent = __tt("timer.warningsinterval");
-        intervalLabel.style.cssText = 'font-size:14px;font-weight:500;margin-bottom:10px;';
-        intervalSection.appendChild(intervalLabel);
-        
-        const intervalGrid = document.createElement('div');
-        intervalGrid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(78px,1fr));gap:8px;';
-        let selectedInterval = initialInterval;
         const initialTaskRule = repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK && hasTaskRepeat ? taskContext.taskRepeatRule : null;
+        let selectedInterval = initialTaskRule ? __normalizeReminderInterval(initialTaskRule.type || 'once') : rawInitialInterval;
         let selectedMonthlyMode = __normalizeReminderMonthlyMode(initialTaskRule?.monthlyMode || existingReminder?.monthlyMode || 'date');
         let monthDayAnchorKey = initialTaskRule?.anchorDate || existingReminder?.startDate || formatDateKey(new Date());
         let selectedMonthDays = initialTaskRule?.monthDays ?? existingReminder?.monthDays;
         let selectedMonthWeek = initialTaskRule?.monthWeek ?? existingReminder?.monthWeek;
         if (Array.isArray(selectedMonthDays)) selectedMonthDays = selectedMonthDays.slice();
-        const getSelectedMonthDays = () => selectedTaskRepeatTrigger !== 'complete' && selectedInterval === 'monthly' && selectedMonthlyMode === 'date' && selectedCalendarMode !== 'lunar' ? selectedMonthDays : undefined;
-        const getSelectedMonthWeek = () => selectedTaskRepeatTrigger !== 'complete' && selectedInterval === 'monthly' && selectedMonthlyMode === 'weekday' && selectedCalendarMode !== 'lunar' ? selectedMonthWeek : undefined;
         let selectedCalendarMode = __normalizeReminderCalendarMode(initialTaskRule?.calendarMode || existingReminder?.calendarMode || '', selectedInterval);
         let intervalEvery = initialTaskRule ? Math.max(1, Number(initialTaskRule.every) || 1) : (existingReminder ? __getReminderEvery(existingReminder) : (__semanticTitleSuggestion?.every || 1));
         let selectedWeekdays = __normalizeReminderWeekdays(
@@ -43367,166 +43482,130 @@ window.__setTomatoFloatState = function (payload) {
         else if (__normalizeReminderDateKey(existingReminder?.endDate || '')) selectedEndMode = 'date';
         let selectedMaxOccurrences = __normalizeReminderMaxOccurrences(initialTaskRule?.maxOccurrences || existingReminder?.maxOccurrences) || 1;
         let selectedTaskRepeatTrigger = __normalizeReminderTaskRepeatTrigger((repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK ? initialTaskRule?.trigger || existingReminder?.taskRepeatRule?.trigger : existingReminder?.trigger) || 'due');
-        const syncRepeatModeOptions = () => {
-            const followOption = repeatModeSelect.querySelector(`option[value="${REMINDER_REPEAT_MODE_FOLLOW_TASK}"]`);
-            if (followOption) {
-                followOption.textContent = hasTaskRepeat ? __tt("timer.followTaskrepeat") : __tt("timer.followTask");
-            }
-            repeatModeSelect.value = repeatMode;
-        };
-        
-        Object.values(REMINDER_INTERVAL_TYPES).forEach(type => {
-            const btn = document.createElement('button');
-            btn.textContent = type.label;
-            btn.dataset.value = type.value;
-            const isSelected = selectedInterval === type.value;
-            btn.style.cssText = `padding:10px 6px;border:2px solid ${isSelected ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface-light)'};border-radius:8px;background:${isSelected ? 'var(--b3-theme-primary-light)' : 'var(--b3-theme-surface)'};color:${isSelected ? 'var(--b3-theme-primary)' : 'var(--b3-theme-on-surface)'};cursor:pointer;font-size:13px;font-weight:${isSelected ? '600' : '400'};transition:all 0.2s;`;
-            btn.onclick = () => {
-                selectedInterval = type.value;
-                Array.from(intervalGrid.children).forEach(child => {
-                    const sel = child.dataset.value === type.value;
-                    child.style.borderColor = sel ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface-light)';
-                    child.style.background = sel ? 'var(--b3-theme-primary-light)' : 'var(--b3-theme-surface)';
-                    child.style.color = sel ? 'var(--b3-theme-primary)' : 'var(--b3-theme-on-surface)';
-                    child.style.fontWeight = sel ? '600' : '400';
-                });
-                try { syncEveryVisibility(); } catch (e) {}
-                try { syncWeeklyWeekdaysVisibility(); } catch (e) {}
-                try { syncMonthlyModeVisibility(); } catch (e) {}
-                try { syncCalendarModeVisibility(); } catch (e) {}
-                try { syncTaskRepeatTriggerVisibility(); } catch (e) {}
-                try { syncRepeatModeVisibility(); } catch (e) {}
-                try { updateNextInfo(); } catch (e) {}
-            };
-            intervalGrid.appendChild(btn);
-        });
-        intervalSection.appendChild(intervalGrid);
+        const getSelectedMonthDays = () => selectedTaskRepeatTrigger !== 'complete' && selectedInterval === 'monthly' && selectedMonthlyMode === 'date' && selectedCalendarMode !== 'lunar' ? selectedMonthDays : undefined;
+        const getSelectedMonthWeek = () => selectedTaskRepeatTrigger !== 'complete' && selectedInterval === 'monthly' && selectedMonthlyMode === 'weekday' && selectedCalendarMode !== 'lunar' ? selectedMonthWeek : undefined;
+        // Copy: the caller's reminder may be a cached object and must survive a cancelled edit.
+        let reminderTimes = existingReminder?.times?.length
+            ? existingReminder.times.slice()
+            : (__semanticTitleSuggestion?.times?.length ? __semanticTitleSuggestion.times.slice() : ['09:00']);
+        let nextReminderMissing = false;
+        const canPostponeOccurrence = () => repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK
+            && hasTaskRepeat && taskContext.taskRepeatRule.trigger !== 'checkin';
+        // Switching to follow mode needs the task bridge; an existing follow reminder stays as it is.
+        const followAvailable = isDraftMode || repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK
+            || typeof getTaskHorizonSharedApi()?.reminderBridge?.applyFollowDraft === 'function';
 
-        const everySection = document.createElement('div');
-        everySection.style.cssText = 'margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;';
-        const everyLabel = document.createElement('div');
-        everyLabel.textContent = __tt("timer.every");
-        everyLabel.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);';
-        const everyInput = document.createElement('input');
+        // ---- Header ----
+        const title = existingReminder ? __tt("timer.editwarnings") : __tt("timer.addReminder");
+        dialog.setAttribute('aria-label', title);
+        const header = el('div', 'tomato-rd-header');
+        header.appendChild(el('div', 'tomato-rd-title', title));
+        const closeBtn = el('button', 'tomato-rd-close', '×');
+        closeBtn.setAttribute('aria-label', __tt("common.close"));
+        closeBtn.onclick = () => closeDialog();
+        header.appendChild(closeBtn);
+        dialog.appendChild(header);
+
+        const content = el('div', 'tomato-rd-body');
+        dialog.appendChild(content);
+
+        // ---- Name ----
+        const { field: nameSection, label: nameLabel } = createField(__tt("timer.taskName"));
+        const nameInput = el('input', 'tomato-rd-input');
+        nameInput.type = 'text';
+        nameInput.placeholder = __tt("timer.forExampleCompleteDailyReview");
+        nameInput.value = repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK
+            ? (String(blockName || existingReminder?.blockContent || initialName || __tt("timer.task")).trim() || __tt("timer.task"))
+            : initialName;
+        nameSection.appendChild(nameInput);
+        content.appendChild(nameSection);
+
+        // ---- Repeat source ----
+        const { field: repeatModeSection } = createField(__tt("timer.repeatSource"));
+        const repeatModeGroup = createChoices('tomato-rd-seg', [
+            [REMINDER_REPEAT_MODE_MANUAL, __tt("timer.standaloneReminderrepeat")],
+            [REMINDER_REPEAT_MODE_FOLLOW_TASK, hasTaskRepeat ? __tt("timer.followTaskrepeat") : __tt("timer.followTask")],
+        ], (value) => {
+            const previousMode = repeatMode;
+            repeatMode = __normalizeReminderRepeatMode(value, REMINDER_REPEAT_MODE_MANUAL);
+            syncDraftFromTaskOnFollow(previousMode);
+            refresh();
+        }, __tt("timer.repeatSource"));
+        if (!followAvailable) {
+            repeatModeGroup.lastElementChild.disabled = true;
+            repeatModeGroup.lastElementChild.title = __tt("timer.theTaskReminderIntegrationIsNotReadyUpdateAnd");
+        }
+        const repeatModeHint = el('div', 'tomato-rd-hint');
+        repeatModeSection.appendChild(repeatModeGroup);
+        repeatModeSection.appendChild(repeatModeHint);
+        content.appendChild(repeatModeSection);
+
+        // ---- Standalone repeat rule (hidden while following the task) ----
+        const intervalSection = el('div', 'tomato-rd-group');
+
+        const { field: triggerSection } = createField(__tt("timer.recurrence"));
+        const triggerGroup = createChoices('tomato-rd-seg', [
+            ['due', __tt("timer.repeatOnDueDate")],
+            ['complete', __tt("timer.donerepeat")],
+        ], (value) => {
+            selectedTaskRepeatTrigger = __normalizeReminderTaskRepeatTrigger(value);
+            refresh();
+        }, __tt("timer.recurrence"));
+        const completionRepeatHint = el('div', 'tomato-rd-hint', __tt("timer.scheduleTheNextOccurrenceAtAnIntervalFromThe"));
+        triggerSection.appendChild(triggerGroup);
+        triggerSection.appendChild(completionRepeatHint);
+
+        const { field: intervalField } = createField(__tt("timer.warningsinterval"));
+        const intervalGroup = createChoices('tomato-rd-chips', Object.values(REMINDER_INTERVAL_TYPES).map((type) => [type.value, type.label]), (value) => {
+            selectedInterval = value;
+            refresh();
+        }, __tt("timer.warningsinterval"));
+        intervalField.appendChild(intervalGroup);
+        const everyRow = el('div', 'tomato-rd-inline');
+        const everyInput = el('input', 'tomato-rd-input is-short');
         everyInput.type = 'number';
         everyInput.min = '1';
         everyInput.max = '3650';
         everyInput.value = String(intervalEvery || 1);
-        everyInput.style.cssText = 'width:86px;padding:8px 10px;border:1px solid var(--b3-theme-surface-light);border-radius:6px;background:var(--b3-theme-surface);color:var(--b3-theme-on-background);font-size:13px;box-sizing:border-box;';
-        const everyUnit = document.createElement('div');
-        everyUnit.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);';
-        const syncEveryVisibility = () => {
-            const show = selectedInterval !== 'once';
-            everySection.style.display = show ? 'flex' : 'none';
-            try { syncEndDateVisibility(); } catch (e) {}
-            try { syncEndDateConstraints(); } catch (e) {}
-            try { syncMonthlyModeVisibility(); } catch (e) {}
-            if (!show) return;
-            const unit = selectedInterval === 'daily' ? __tt("timer.days") : selectedInterval === 'workday' ? __tt("timer.workdays2") : selectedInterval === 'weekly' ? __tt("timer.week") : selectedInterval === 'monthly' ? __tt("timer.month2") : selectedInterval === 'yearly' ? __tt("timer.year") : '';
-            everyUnit.textContent = unit || '';
-        };
         everyInput.oninput = () => {
             const n = parseInt(everyInput.value, 10);
             intervalEvery = Number.isFinite(n) && n > 0 ? Math.min(3650, Math.max(1, n)) : 1;
-            try { updateNextInfo(); } catch (e) {}
+            refresh();
         };
-        everySection.appendChild(everyLabel);
-        everySection.appendChild(everyInput);
-        everySection.appendChild(everyUnit);
-        intervalSection.appendChild(everySection);
+        const everyUnit = el('span', 'tomato-rd-label');
+        everyRow.appendChild(el('span', 'tomato-rd-label', __tt("timer.every")));
+        everyRow.appendChild(everyInput);
+        everyRow.appendChild(everyUnit);
+        intervalField.appendChild(everyRow);
+        intervalSection.appendChild(intervalField);
+        intervalSection.appendChild(triggerSection);
 
-        const weeklyWeekdaysSection = document.createElement('div');
-        weeklyWeekdaysSection.style.cssText = 'margin-top:10px;display:none;flex-direction:column;gap:8px;';
-        const weeklyWeekdaysLabel = document.createElement('div');
-        weeklyWeekdaysLabel.textContent = __tt("timer.weekdays2");
-        weeklyWeekdaysLabel.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);';
-        const weeklyWeekdaysGrid = document.createElement('div');
-        weeklyWeekdaysGrid.setAttribute('role', 'group');
-        weeklyWeekdaysGrid.setAttribute('aria-label', __tt("timer.weekdays2"));
-        weeklyWeekdaysGrid.style.cssText = 'display:grid;grid-template-columns:repeat(7,minmax(36px,1fr));gap:6px;';
-        const syncWeeklyWeekdayButtons = () => {
-            Array.from(weeklyWeekdaysGrid.children).forEach((child) => {
-                const weekday = Number(child.dataset.weekday);
-                const selected = selectedWeekdays.includes(weekday);
-                child.style.borderColor = selected ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface-light)';
-                child.style.background = selected ? 'var(--b3-theme-primary-light)' : 'var(--b3-theme-surface)';
-                child.style.color = selected ? 'var(--b3-theme-primary)' : 'var(--b3-theme-on-surface)';
-                child.style.fontWeight = selected ? '600' : '400';
-                child.setAttribute('aria-pressed', selected ? 'true' : 'false');
-            });
-        };
-        [[1, __tt("timer.m")], [2, __tt("timer.t")], [3, __tt("timer.w")], [4, __tt("timer.t2")], [5, __tt("timer.f")], [6, __tt("timer.s")], [0, __tt("timer.day")]].forEach(([weekday, label]) => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.textContent = label;
-            btn.dataset.weekday = String(weekday);
-            btn.style.cssText = 'min-width:0;min-height:40px;padding:8px 4px;border:2px solid var(--b3-theme-surface-light);border-radius:8px;background:var(--b3-theme-surface);color:var(--b3-theme-on-surface);cursor:pointer;font-size:13px;transition:all 0.2s;';
-            btn.onclick = () => {
-                if (selectedWeekdays.includes(weekday)) {
-                    selectedWeekdays = selectedWeekdays.filter((item) => item !== weekday);
-                } else {
-                    selectedWeekdays = [...selectedWeekdays, weekday].sort((left, right) => left - right);
-                }
-                syncWeeklyWeekdayButtons();
-                try { updateNextInfo(); } catch (e) {}
-            };
-            weeklyWeekdaysGrid.appendChild(btn);
-        });
-        const syncWeeklyWeekdaysVisibility = () => {
-            weeklyWeekdaysSection.style.display = selectedTaskRepeatTrigger !== 'complete' && selectedInterval === 'weekly' ? 'flex' : 'none';
-            syncWeeklyWeekdayButtons();
-        };
-        weeklyWeekdaysSection.appendChild(weeklyWeekdaysLabel);
-        weeklyWeekdaysSection.appendChild(weeklyWeekdaysGrid);
-        intervalSection.appendChild(weeklyWeekdaysSection);
+        const { field: weekdaysSection } = createField(__tt("timer.weekdays2"));
+        const weekdayChoices = [[1, __tt("timer.m")], [2, __tt("timer.t")], [3, __tt("timer.w")], [4, __tt("timer.t2")], [5, __tt("timer.f")], [6, __tt("timer.s")], [0, __tt("timer.day")]];
+        const weekdaysGroup = createChoices('tomato-rd-chips is-week', weekdayChoices, (weekday) => {
+            selectedWeekdays = selectedWeekdays.includes(weekday)
+                ? selectedWeekdays.filter((item) => item !== weekday)
+                : [...selectedWeekdays, weekday].sort((left, right) => left - right);
+            refresh();
+        }, __tt("timer.weekdays2"));
+        weekdaysSection.appendChild(weekdaysGroup);
+        intervalSection.appendChild(weekdaysSection);
 
-        const monthlyModeSection = document.createElement('div');
-        monthlyModeSection.style.cssText = 'margin-top:10px;display:none;flex-direction:column;gap:8px;';
-        const monthlyModeLabel = document.createElement('div');
-        monthlyModeLabel.textContent = __tt("timer.monthlyRule");
-        monthlyModeLabel.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);';
-        const monthlyModeGrid = document.createElement('div');
-        monthlyModeGrid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px;';
-        const syncMonthlyModeButtons = () => {
-            Array.from(monthlyModeGrid.children).forEach(child => {
-                const sel = child.dataset.value === selectedMonthlyMode;
-                child.style.borderColor = sel ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface-light)';
-                child.style.background = sel ? 'var(--b3-theme-primary-light)' : 'var(--b3-theme-surface)';
-                child.style.color = sel ? 'var(--b3-theme-primary)' : 'var(--b3-theme-on-surface)';
-                child.style.fontWeight = sel ? '600' : '400';
-            });
-        };
-        [['date', __tt("timer.byDate")], ['weekday', __tt("timer.byWeekday")]].forEach(([value, label]) => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.textContent = label;
-            btn.dataset.value = value;
-            btn.style.cssText = 'padding:9px 8px;border:2px solid var(--b3-theme-surface-light);border-radius:8px;background:var(--b3-theme-surface);color:var(--b3-theme-on-surface);cursor:pointer;font-size:13px;transition:all 0.2s;';
-            btn.onclick = () => {
-                selectedMonthlyMode = value;
-                syncMonthlyModeVisibility();
-                try { updateNextInfo(); } catch (e) {}
-            };
-            monthlyModeGrid.appendChild(btn);
-        });
-        const monthDaysSection = document.createElement('div');
-        const syncMonthlyModeVisibility = () => {
-            monthlyModeSection.style.display = selectedTaskRepeatTrigger !== 'complete' && selectedInterval === 'monthly' && selectedCalendarMode !== 'lunar' ? 'flex' : 'none';
-            monthDaysSection.innerHTML = selectedMonthlyMode === 'weekday'
-                ? __monthRepeatCore.weekdayPickerHTML(selectedMonthWeek, monthDayAnchorKey)
-                : __monthRepeatCore.pickerHTML(selectedMonthDays, monthDayAnchorKey);
-            syncMonthlyModeButtons();
-        };
-        monthlyModeSection.appendChild(monthlyModeLabel);
-        monthlyModeSection.appendChild(monthlyModeGrid);
-        monthlyModeSection.appendChild(monthDaysSection);
+        const { field: monthlyModeSection } = createField(__tt("timer.monthlyRule"));
+        const monthlyModeGroup = createChoices('tomato-rd-seg', [
+            ['date', __tt("timer.byDate")],
+            ['weekday', __tt("timer.byWeekday")],
+        ], (value) => {
+            selectedMonthlyMode = value;
+            refresh();
+        }, __tt("timer.monthlyRule"));
+        const monthDaysSection = el('div');
         monthDaysSection.addEventListener('change', (event) => {
-            const field = event.target.dataset.tmMonthWeek;
-            if (!['ordinal', 'weekday'].includes(field)) return;
-            selectedMonthWeek = { ...__monthRepeatCore.weekdayRule(selectedMonthWeek, monthDayAnchorKey), [field]: Number(event.target.value) };
-            syncMonthlyModeVisibility();
-            updateNextInfo();
-            monthDaysSection.querySelector('[data-tm-month-week="' + field + '"]')?.focus();
+            const part = event.target.dataset.tmMonthWeek;
+            if (!['ordinal', 'weekday'].includes(part)) return;
+            selectedMonthWeek = { ...__monthRepeatCore.weekdayRule(selectedMonthWeek, monthDayAnchorKey), [part]: Number(event.target.value) };
+            refresh();
+            monthDaysSection.querySelector('[data-tm-month-week="' + part + '"]')?.focus();
         });
         monthDaysSection.addEventListener('click', (event) => {
             const button = event.target.closest('[data-tm-month-day]');
@@ -43534,114 +43613,28 @@ window.__setTomatoFloatState = function (payload) {
             const day = Number(button.dataset.tmMonthDay);
             const current = selectedMonthDays ?? [new Date(dateInput.value + 'T12:00:00').getDate()];
             selectedMonthDays = __monthRepeatCore.normalizeDays(current.includes(day) ? current.filter((value) => value !== day) : [...current, day]);
-            syncMonthlyModeVisibility();
-            updateNextInfo();
+            refresh();
             monthDaysSection.querySelector('[data-tm-month-day="' + day + '"]')?.focus();
         });
+        monthlyModeSection.appendChild(monthlyModeGroup);
+        monthlyModeSection.appendChild(monthDaysSection);
         intervalSection.appendChild(monthlyModeSection);
 
-        const calendarModeSection = document.createElement('div');
-        calendarModeSection.style.cssText = 'margin-top:10px;display:none;flex-direction:column;gap:8px;';
-        const calendarModeLabel = document.createElement('div');
-        calendarModeLabel.textContent = __tt("timer.calendar");
-        calendarModeLabel.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);';
-        const calendarModeGrid = document.createElement('div');
-        calendarModeGrid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px;';
-        const syncCalendarModeButtons = () => {
-            Array.from(calendarModeGrid.children).forEach(child => {
-                const sel = child.dataset.value === selectedCalendarMode;
-                child.style.borderColor = sel ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface-light)';
-                child.style.background = sel ? 'var(--b3-theme-primary-light)' : 'var(--b3-theme-surface)';
-                child.style.color = sel ? 'var(--b3-theme-primary)' : 'var(--b3-theme-on-surface)';
-                child.style.fontWeight = sel ? '600' : '400';
-            });
-        };
-        [['solar', __tt("timer.gregorian")], ['lunar', __tt("timer.lunar2")]].forEach(([value, label]) => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.textContent = label;
-            btn.dataset.value = value;
-            btn.style.cssText = 'padding:9px 8px;border:2px solid var(--b3-theme-surface-light);border-radius:8px;background:var(--b3-theme-surface);color:var(--b3-theme-on-surface);cursor:pointer;font-size:13px;transition:all 0.2s;';
-            btn.onclick = () => {
-                selectedCalendarMode = __normalizeReminderCalendarMode(value, selectedInterval);
-                syncCalendarModeButtons();
-                syncMonthlyModeVisibility();
-                try { syncDateLabel(); } catch (e) {}
-                try { updateNextInfo(); } catch (e) {}
-            };
-            calendarModeGrid.appendChild(btn);
-        });
-        const syncCalendarModeVisibility = () => {
-            const show = selectedTaskRepeatTrigger !== 'complete' && (selectedInterval === 'monthly' || selectedInterval === 'yearly');
-            calendarModeSection.style.display = show ? 'flex' : 'none';
-            if (!show) selectedCalendarMode = 'solar';
-            else selectedCalendarMode = __normalizeReminderCalendarMode(selectedCalendarMode, selectedInterval);
-            syncCalendarModeButtons();
-            syncMonthlyModeVisibility();
-            try { syncDateLabel(); } catch (e) {}
-        };
-        calendarModeSection.appendChild(calendarModeLabel);
-        calendarModeSection.appendChild(calendarModeGrid);
+        const { field: calendarModeSection } = createField(__tt("timer.calendar"));
+        const calendarModeGroup = createChoices('tomato-rd-seg', [
+            ['solar', __tt("timer.gregorian")],
+            ['lunar', __tt("timer.lunar2")],
+        ], (value) => {
+            selectedCalendarMode = __normalizeReminderCalendarMode(value, selectedInterval);
+            refresh();
+        }, __tt("timer.calendar"));
+        calendarModeSection.appendChild(calendarModeGroup);
         intervalSection.appendChild(calendarModeSection);
-
-        const taskRepeatTriggerSection = document.createElement('div');
-        taskRepeatTriggerSection.style.cssText = 'margin-top:10px;display:none;flex-direction:column;gap:8px;';
-        const taskRepeatTriggerLabel = document.createElement('div');
-        taskRepeatTriggerLabel.textContent = __tt("timer.recurrence");
-        taskRepeatTriggerLabel.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);';
-        const taskRepeatTriggerGrid = document.createElement('div');
-        taskRepeatTriggerGrid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px;';
-        const syncTaskRepeatTriggerButtons = () => {
-            completionRepeatHint.style.display = selectedTaskRepeatTrigger === 'complete' ? '' : 'none';
-            Array.from(taskRepeatTriggerGrid.children).forEach(child => {
-                const sel = child.dataset.value === selectedTaskRepeatTrigger;
-                child.style.borderColor = sel ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface-light)';
-                child.style.background = sel ? 'var(--b3-theme-primary-light)' : 'var(--b3-theme-surface)';
-                child.style.color = sel ? 'var(--b3-theme-primary)' : 'var(--b3-theme-on-surface)';
-                child.style.fontWeight = sel ? '600' : '400';
-            });
-        };
-        [['due', __tt("timer.repeatOnDueDate")], ['complete', __tt("timer.donerepeat")]].forEach(([value, label]) => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.textContent = label;
-            btn.dataset.value = value;
-            btn.style.cssText = 'padding:9px 8px;border:2px solid var(--b3-theme-surface-light);border-radius:8px;background:var(--b3-theme-surface);color:var(--b3-theme-on-surface);cursor:pointer;font-size:13px;transition:all 0.2s;';
-            btn.onclick = () => {
-                selectedTaskRepeatTrigger = __normalizeReminderTaskRepeatTrigger(value);
-                syncTaskRepeatTriggerButtons();
-                syncWeeklyWeekdaysVisibility();
-                syncCalendarModeVisibility();
-                updateNextInfo();
-            };
-            taskRepeatTriggerGrid.appendChild(btn);
-        });
-        const syncTaskRepeatTriggerVisibility = () => {
-            taskRepeatTriggerSection.style.display = selectedInterval !== 'once' ? 'flex' : 'none';
-            syncTaskRepeatTriggerButtons();
-        };
-        taskRepeatTriggerSection.appendChild(taskRepeatTriggerLabel);
-        taskRepeatTriggerSection.appendChild(taskRepeatTriggerGrid);
-        const completionRepeatHint = document.createElement('div');
-        completionRepeatHint.textContent = __tt("timer.scheduleTheNextOccurrenceAtAnIntervalFromThe");
-        completionRepeatHint.style.cssText = 'font-size:12px;line-height:1.6;color:var(--b3-theme-on-surface-light);';
-        taskRepeatTriggerSection.appendChild(completionRepeatHint);
-        intervalSection.insertBefore(taskRepeatTriggerSection, intervalSection.firstChild);
-
         content.appendChild(intervalSection);
-        syncEveryVisibility();
-        syncWeeklyWeekdaysVisibility();
-        syncMonthlyModeVisibility();
-        syncCalendarModeVisibility();
-        syncTaskRepeatTriggerVisibility();
 
-        const dateSection = document.createElement('div');
-        dateSection.style.cssText = 'margin-bottom:20px;';
-        const dateLabel = document.createElement('div');
-        dateLabel.textContent = __tt("timer.startDate");
-        dateLabel.style.cssText = 'font-size:14px;font-weight:500;margin-bottom:8px;';
-        dateSection.appendChild(dateLabel);
-        const dateInput = document.createElement('input');
+        // ---- Date ----
+        const { field: dateSection, label: dateLabel } = createField(__tt("timer.startDate"));
+        const dateInput = el('input', 'tomato-rd-input');
         dateInput.type = 'date';
         dateInput.value = __getReminderDialogDefaultStartDate(
             existingReminder,
@@ -43650,41 +43643,265 @@ window.__setTomatoFloatState = function (payload) {
             __semanticTitleSuggestion,
             new Date()
         );
-        dateInput.style.cssText = 'width:100%;padding:10px 12px;border:1px solid var(--b3-theme-surface-light);border-radius:6px;background:var(--b3-theme-surface);color:var(--b3-theme-on-background);font-size:14px;box-sizing:border-box;';
+        const dateHint = el('div', 'tomato-rd-hint');
         dateSection.appendChild(dateInput);
-        const syncDateLabel = () => {
-            const checkin = repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK && taskContext.taskRepeatRule?.enabled === true && taskContext.taskRepeatRule.trigger === 'checkin';
-            dateInput.disabled = checkin;
-            if (checkin) dateInput.value = taskContext.taskRepeatRule.anchorDate || dateInput.value;
-            monthDayAnchorKey = dateInput.value;
-            syncMonthlyModeVisibility();
-            const lunarText = selectedCalendarMode === 'lunar' ? __formatReminderLunarDateText(dateInput.value) : '';
-            const baseLabel = checkin ? __tt("timer.checkInScheduleStart") : (repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK ? __tt("timer.taskdueDate") : __tt("timer.startDate"));
-            dateLabel.textContent = lunarText ? `${baseLabel}（${lunarText}）` : baseLabel;
-        };
-        syncDateLabel();
-        const dateHint = document.createElement('div');
-        dateHint.textContent = repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK
-            ? __tt("timer.changesAlsoUpdateTheTaskSDueDateAnd")
-            : __tt("timer.aFutureDateCanBeTheStartOfA");
-        dateHint.style.cssText = 'margin-top:6px;font-size:11px;color:var(--b3-theme-on-surface-light);line-height:1.4;';
         dateSection.appendChild(dateHint);
         content.appendChild(dateSection);
 
-        const timeSection = document.createElement('div');
-        timeSection.style.cssText = 'margin-bottom:20px;';
-        const timeLabel = document.createElement('div');
-        timeLabel.textContent = __tt("timer.reminderTimesMultipleAllowed");
-        timeLabel.style.cssText = 'font-size:14px;font-weight:500;margin-bottom:10px;';
-        timeSection.appendChild(timeLabel);
-
-        const timeListContainer = document.createElement('div');
-        timeListContainer.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-bottom:12px;';
-        let reminderTimes = existingReminder?.times || (__semanticTitleSuggestion?.times?.length ? __semanticTitleSuggestion.times : ['09:00']);
-
-        let updateNextInfo = () => {
+        let lastAcceptedDueDate = String(dateInput.value || '').trim();
+        const chooseFollowDateScope = async (completionTime) => {
+            dialog.inert = true;
             try {
-                syncDateLabel();
+                const bridge = getTaskHorizonSharedApi()?.reminderBridge;
+                const hasPreview = typeof bridge?.previewFollowDateChange === 'function';
+                const rule = taskContext.taskRepeatRule;
+                let preview = null;
+                if (hasPreview) {
+                    try {
+                        preview = await bridge.previewFollowDateChange({
+                            taskId: existingReminder?.taskId || blockId,
+                            taskDraft: {
+                                startDate: taskContext.taskStartDate,
+                                completionTime: taskContext.taskCompletionTime,
+                                repeatRule: rule,
+                                repeatState: taskContextInput?.taskRepeatState || existingReminder?.taskRepeatState,
+                            },
+                            completionTime,
+                        });
+                    } catch (e) { Logger.warn('Could not preview follow reminder date change:', e); }
+                }
+                if (!dialog.isConnected) return false;
+                const scopeChoices = [{ value: 'one', label: __tt("timer.followDateScopeCurrent") }];
+                const hasMultipleDates = rule.weekdays?.length > 1 || rule.monthDays?.length > 1;
+                const canChangeFuture = !!preview;
+                if (canChangeFuture || (!hasPreview && !hasMultipleDates)) {
+                    scopeChoices.push({ value: 'future', label: __tt("timer.followDateScopeFuture") });
+                }
+                scopeChoices.push({ value: null, label: __tt("common.cancel"), tone: 'cancel' });
+                const messages = [__tt("timer.followDatePostponedDueDate", { date: completionTime })];
+                if (hasPreview && !canChangeFuture) messages.push(__tt("timer.followDateRuleUnavailable"));
+                const scope = await showMobileConfirmDialog(messages.join('\n'), __tt("timer.followDateScope"), {
+                    stackChoices: true,
+                    choices: scopeChoices,
+                    dismissValue: null,
+                });
+                if (!scope || !dialog.isConnected) return false;
+                followDateScope = scope;
+                repeatDateBaseline = scope === 'future' ? preview?.baseline || '' : '';
+                return true;
+            } finally {
+                dialog.inert = false;
+                if (dateInput.isConnected) dateInput.focus();
+            }
+        };
+        dateInput.onchange = async () => {
+            if (dialog.inert) return;
+            const selectedDate = String(dateInput.value || '').trim();
+            if (canPostponeOccurrence()
+                && selectedDate && selectedDate !== lastAcceptedDueDate
+                && selectedDate !== taskContext.taskCompletionTime) {
+                if (taskContext.taskStartDate && selectedDate < taskContext.taskStartDate) {
+                    dateInput.value = lastAcceptedDueDate;
+                    showMiniToast(__tt("timer.theEndDateCannotBeEarlierThanTheStart"));
+                } else if (!await chooseFollowDateScope(selectedDate)) dateInput.value = lastAcceptedDueDate;
+                else lastAcceptedDueDate = selectedDate;
+            } else {
+                if (selectedDate || !canPostponeOccurrence()) lastAcceptedDueDate = selectedDate;
+                if (selectedDate === taskContext.taskCompletionTime) {
+                    followDateScope = '';
+                    repeatDateBaseline = '';
+                }
+            }
+            refresh();
+        };
+
+        // ---- Times ----
+        const { field: timeSection } = createField(__tt("timer.reminderTimesMultipleAllowed"));
+        const timeList = el('div', 'tomato-rd-times');
+        const addTimeBtn = el('button', 'tomato-rd-link', __tt("timer.addwarningstime"));
+        // Suggest the first free hour after the last time instead of a duplicate.
+        const suggestNextTime = () => {
+            const last = __parseTime(reminderTimes[reminderTimes.length - 1]) || { hh: 8, mm: 0 };
+            for (let step = 1; step <= 24; step += 1) {
+                const candidate = `${String((last.hh + step) % 24).padStart(2, '0')}:${String(last.mm).padStart(2, '0')}`;
+                if (!reminderTimes.includes(candidate)) return candidate;
+            }
+            return '12:00';
+        };
+        const renderTimeInputs = () => {
+            timeList.replaceChildren(...reminderTimes.map((time, index) => {
+                const item = el('div', 'tomato-rd-time');
+                const timeInput = el('input');
+                timeInput.type = 'time';
+                timeInput.value = time;
+                timeInput.onchange = () => { reminderTimes[index] = timeInput.value; refresh(); };
+                item.appendChild(timeInput);
+                if (reminderTimes.length > 1) {
+                    const removeBtn = el('button', '', '×');
+                    removeBtn.setAttribute('aria-label', __tt("common.delete"));
+                    removeBtn.onclick = () => { reminderTimes.splice(index, 1); renderTimeInputs(); refresh(); };
+                    item.appendChild(removeBtn);
+                }
+                return item;
+            }), addTimeBtn);
+        };
+        addTimeBtn.onclick = () => { reminderTimes.push(suggestNextTime()); renderTimeInputs(); refresh(); };
+        renderTimeInputs();
+        timeSection.appendChild(timeList);
+        content.appendChild(timeSection);
+
+        // ---- End of a standalone repeat ----
+        const { field: endDateSection } = createField(__tt("timer.endMode"));
+        const endModeSelect = el('select', 'tomato-rd-input');
+        endModeSelect.innerHTML = `
+            <option value="never">${__tt("timer.neverEnds")}</option>
+            <option value="date">${__tt("timer.endsOnDate")}</option>
+            <option value="count">${__tt("timer.endsAfterCount")}</option>
+        `;
+        endModeSelect.value = selectedEndMode;
+        endModeSelect.onchange = () => {
+            selectedEndMode = ['date', 'count'].includes(endModeSelect.value) ? endModeSelect.value : 'never';
+            refresh();
+        };
+        const endDateInput = el('input', 'tomato-rd-input');
+        endDateInput.type = 'date';
+        endDateInput.value = initialTaskRule?.until || existingReminder?.endDate || '';
+        endDateInput.onchange = () => refresh();
+        const endCountRow = el('div', 'tomato-rd-inline');
+        const endCountInput = el('input', 'tomato-rd-input is-short');
+        endCountInput.type = 'number';
+        endCountInput.min = '1';
+        endCountInput.max = '200';
+        endCountInput.step = '1';
+        endCountInput.value = String(selectedMaxOccurrences);
+        endCountInput.oninput = () => {
+            selectedMaxOccurrences = __normalizeReminderMaxOccurrences(endCountInput.value) || 1;
+            refresh();
+        };
+        endCountRow.appendChild(el('span', 'tomato-rd-label', __tt("timer.total2")));
+        endCountRow.appendChild(endCountInput);
+        endCountRow.appendChild(el('span', 'tomato-rd-label', __tt("timer.occurrencesIncludingThisOneUpTo")));
+        const endCountHint = el('div', 'tomato-rd-hint', __tt("timer.whenEndingByCountMultipleReminderTimesOnOne"));
+        endDateSection.appendChild(endModeSelect);
+        endDateSection.appendChild(endDateInput);
+        endDateSection.appendChild(endCountRow);
+        endDateSection.appendChild(endCountHint);
+        content.appendChild(endDateSection);
+
+        // ---- Note ----
+        const { field: noteSection } = createField(__tt("timer.noteOptional"));
+        const noteInput = el('input', 'tomato-rd-input');
+        noteInput.type = 'text';
+        noteInput.value = existingReminder?.note || '';
+        noteSection.appendChild(noteInput);
+        content.appendChild(noteSection);
+
+        // ---- Footer ----
+        const footer = el('div', 'tomato-rd-footer');
+        const nextInfo = el('div', 'tomato-rd-next');
+        const actions = el('div', 'tomato-rd-actions');
+        const deleteBtn = existingReminder ? el('button', 'tomato-rd-btn is-danger', __tt("timer.deletewarnings")) : null;
+        const saveBtn = el('button', 'tomato-rd-btn is-primary', existingReminder ? __tt("timer.saveChanges") : __tt("timer.addReminder"));
+        if (deleteBtn) actions.appendChild(deleteBtn);
+        actions.appendChild(saveBtn);
+        footer.appendChild(nextInfo);
+        footer.appendChild(actions);
+        dialog.appendChild(footer);
+
+        // ---- State -> view ----
+        const syncDraftFromTaskOnFollow = (previousMode) => {
+            if (repeatMode !== REMINDER_REPEAT_MODE_FOLLOW_TASK || previousMode === REMINDER_REPEAT_MODE_FOLLOW_TASK) return;
+            dateInput.value = __getReminderDialogDefaultStartDate(existingReminder, taskContext, repeatMode, null, new Date());
+            lastAcceptedDueDate = String(dateInput.value || '').trim();
+            followDateScope = '';
+            repeatDateBaseline = '';
+            if (taskContext.taskRepeatRule?.enabled) {
+                const rule = taskContext.taskRepeatRule;
+                selectedInterval = __normalizeReminderInterval(rule.type || 'once');
+                intervalEvery = Math.max(1, Number(rule.every) || 1);
+                selectedWeekdays = __normalizeReminderWeekdays(rule.weekdays, rule.anchorDate || dateInput.value);
+                selectedMonthlyMode = __normalizeReminderMonthlyMode(rule.monthlyMode || 'date');
+                selectedMonthDays = Array.isArray(rule.monthDays) ? rule.monthDays.slice() : undefined;
+                selectedMonthWeek = rule.monthWeek ? { ...rule.monthWeek } : undefined;
+                selectedCalendarMode = __normalizeReminderCalendarMode(rule.calendarMode || '', selectedInterval);
+                selectedTaskRepeatTrigger = __normalizeReminderTaskRepeatTrigger(rule.trigger || 'due');
+                selectedEndMode = rule.maxOccurrences > 0 ? 'count' : (rule.until ? 'date' : 'never');
+                selectedMaxOccurrences = __normalizeReminderMaxOccurrences(rule.maxOccurrences) || 1;
+                everyInput.value = String(intervalEvery);
+                endModeSelect.value = selectedEndMode;
+                endCountInput.value = String(selectedMaxOccurrences);
+                endDateInput.value = rule.until || '';
+            }
+            nameInput.value = String(blockName || nameInput.value || '').trim();
+        };
+
+        // Check-in tasks own their schedule start, so that date is shown but locked.
+        const syncDateLabel = () => {
+            const follow = repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK;
+            const checkin = follow && taskContext.taskRepeatRule?.enabled === true && taskContext.taskRepeatRule.trigger === 'checkin';
+            dateInput.disabled = checkin;
+            if (checkin) dateInput.value = taskContext.taskRepeatRule.anchorDate || dateInput.value;
+            monthDayAnchorKey = dateInput.value;
+            const lunarText = selectedCalendarMode === 'lunar' ? __formatReminderLunarDateText(dateInput.value) : '';
+            const baseLabel = checkin ? __tt("timer.checkInScheduleStart") : (follow ? __tt("timer.taskdueDate") : __tt("timer.startDate"));
+            dateLabel.textContent = lunarText ? `${baseLabel}（${lunarText}）` : baseLabel;
+            return checkin;
+        };
+
+        const syncControls = () => {
+            const follow = repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK;
+            const repeating = selectedInterval !== 'once';
+            // Completion-based repeats only count an interval; they have no weekday, month-day or calendar choice.
+            const dateBased = selectedTaskRepeatTrigger !== 'complete';
+            const calendarChoice = dateBased && (selectedInterval === 'monthly' || selectedInterval === 'yearly');
+            selectedCalendarMode = calendarChoice ? __normalizeReminderCalendarMode(selectedCalendarMode, selectedInterval) : 'solar';
+            const checkin = syncDateLabel();
+
+            setVisible(intervalSection, !follow);
+            setVisible(triggerSection, repeating);
+            setVisible(completionRepeatHint, !dateBased);
+            setVisible(everyRow, repeating);
+            setVisible(weekdaysSection, dateBased && selectedInterval === 'weekly');
+            setVisible(monthlyModeSection, dateBased && selectedInterval === 'monthly' && selectedCalendarMode !== 'lunar');
+            setVisible(calendarModeSection, calendarChoice);
+            setVisible(endDateSection, !follow && repeating);
+            setVisible(endDateInput, selectedEndMode === 'date');
+            setVisible(endCountRow, selectedEndMode === 'count');
+            setVisible(endCountHint, selectedEndMode === 'count');
+
+            markSelected(repeatModeGroup, (value) => value === repeatMode);
+            markSelected(triggerGroup, (value) => value === selectedTaskRepeatTrigger);
+            markSelected(intervalGroup, (value) => value === selectedInterval);
+            markSelected(weekdaysGroup, (value) => selectedWeekdays.includes(Number(value)));
+            markSelected(monthlyModeGroup, (value) => value === selectedMonthlyMode);
+            markSelected(calendarModeGroup, (value) => value === selectedCalendarMode);
+            monthDaysSection.innerHTML = selectedMonthlyMode === 'weekday'
+                ? __monthRepeatCore.weekdayPickerHTML(selectedMonthWeek, monthDayAnchorKey)
+                : __monthRepeatCore.pickerHTML(selectedMonthDays, monthDayAnchorKey);
+            everyUnit.textContent = {
+                daily: __tt("timer.days"), workday: __tt("timer.workdays2"), weekly: __tt("timer.week"),
+                monthly: __tt("timer.month2"), yearly: __tt("timer.year"),
+            }[selectedInterval] || '';
+            endDateInput.min = repeating && dateInput.value ? dateInput.value : '';
+
+            nameInput.readOnly = follow;
+            nameLabel.textContent = follow ? __tt("timer.taskName") : __tt("timer.warningsname");
+            const taskRuleLabel = follow ? __getReminderRepeatLabel({ repeatMode, taskRepeatRule: taskContext.taskRepeatRule, startDate: dateInput.value }) : '';
+            repeatModeHint.textContent = follow
+                ? [taskRuleLabel, __tt("timer.theTaskControlsDatesAndRepeatsTheReminderControls")].filter(Boolean).join(' · ')
+                : (hasTaskRepeat
+                    ? __tt("timer.standaloneRemindersDoNotChangeTheTaskSDue")
+                    : __tt("timer.thisReminderRunsIndependentlyAndDoesNotChangeTask"));
+            const taskDueDate = taskContext.taskCompletionTime;
+            dateHint.textContent = !follow ? ''
+                : (checkin ? __tt("timer.checkInDatesFollowTheTaskSRepeatSchedule")
+                    : (taskDueDate && dateInput.value && dateInput.value !== taskDueDate
+                        ? __tt("timer.followDueDateWillChange", { date: taskDueDate })
+                        : ''));
+        };
+
+        const updateNextInfo = () => {
+            try {
                 const normalizedTimes = Array.from(new Set((reminderTimes || [])
                     .map(t => String(t || '').trim())
                     .filter(Boolean))).sort();
@@ -43704,21 +43921,6 @@ window.__setTomatoFloatState = function (payload) {
                         calendarMode: __normalizeReminderCalendarMode(selectedCalendarMode, selectedInterval),
                         startDate: String(dateInput.value || '').trim(),
                     }, configuredMaxOccurrences) : '');
-                const previewTaskRule = repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK && selectedInterval !== 'once'
-                    ? __buildReminderTaskRepeatRuleFromDraft({
-                        interval: selectedInterval,
-                        every: intervalEvery,
-                        weekdays: selectedTaskRepeatTrigger === 'complete' ? [] : selectedWeekdays,
-                        monthlyMode: selectedTaskRepeatTrigger === 'complete' ? 'date' : selectedMonthlyMode,
-                        monthDays: getSelectedMonthDays(),
-                        monthWeek: getSelectedMonthWeek(),
-                        calendarMode: __normalizeReminderCalendarMode(selectedCalendarMode, selectedInterval),
-                        trigger: selectedTaskRepeatTrigger,
-                        startDate: String(dateInput.value || '').trim(),
-                        endDate: configuredEndDate,
-                        maxOccurrences: configuredMaxOccurrences,
-                    })
-                    : null;
                 const reminderPreview = {
                     blockId: blockId,
                     trigger: selectedTaskRepeatTrigger,
@@ -43739,223 +43941,37 @@ window.__setTomatoFloatState = function (payload) {
                     endDate: repeatMode === REMINDER_REPEAT_MODE_MANUAL ? (configuredEndDate || undefined) : undefined,
                     taskStartDate: taskContext.taskStartDate,
                     taskCompletionTime: repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK ? String(dateInput.value || '').trim() : '',
-                    taskRepeatRule: repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK ? taskContext.taskRepeatRule : previewTaskRule,
+                    taskRepeatRule: repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK ? taskContext.taskRepeatRule : null,
                     taskRepeatState: taskContext.taskRepeatState,
                     createdAt: existingReminder?.createdAt || new Date().toISOString(),
                     enabled: true,
                 };
                 __reconcileReminderCompletionDraft(existingReminder, reminderPreview);
                 const nextAt = getNextReminderDateTime(reminderPreview, new Date());
+                const waitsForCompletion = selectedInterval !== 'once' && selectedTaskRepeatTrigger === 'complete';
+                nextReminderMissing = !nextAt && !waitsForCompletion;
                 if (nextAt) {
                     const lunarText = selectedCalendarMode === 'lunar' ? __formatReminderLunarDateText(nextAt) : '';
                     nextInfo.textContent = __tt("timer.nextReminder") + formatDateTimeKey(nextAt) + (lunarText ? `（${lunarText}）` : '');
                 } else {
-                    nextInfo.textContent = selectedTaskRepeatTrigger === 'complete'
+                    nextInfo.textContent = waitsForCompletion
                         ? __tt("timer.nextReminderScheduledAfterThisOccurrenceIsCompletedStops")
                         : __tt("timer.nextReminderNoneMayHaveExpiredOrHaveNo");
                 }
             } catch (e) {
+                nextReminderMissing = false;
                 nextInfo.textContent = __tt("timer.nextReminder2");
             }
+            nextInfo.classList.toggle('is-warning', nextReminderMissing);
         };
-        dateInput.onchange = () => {
-            try { syncDateLabel(); } catch (e) {}
-            try { syncEndDateConstraints(); } catch (e) {}
+        // Every handler mutates the draft state and then calls refresh().
+        const refresh = () => {
+            syncControls();
             updateNextInfo();
         };
 
-        const renderTimeInputs = () => {
-            timeListContainer.innerHTML = '';
-            reminderTimes.forEach((time, index) => {
-                const timeRow = document.createElement('div');
-                timeRow.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;';
-                const timeInput = document.createElement('input');
-                timeInput.type = 'time';
-                timeInput.value = time;
-                timeInput.style.cssText = 'flex:1 1 160px;min-width:0;padding:10px 12px;border:1px solid var(--b3-theme-surface-light);border-radius:6px;background:var(--b3-theme-surface);color:var(--b3-theme-on-background);font-size:14px;box-sizing:border-box;';
-                timeInput.onchange = (e) => { reminderTimes[index] = e.target.value; updateNextInfo(); };
-                const deleteBtn = document.createElement('button');
-                deleteBtn.textContent = __tt("common.delete");
-                deleteBtn.style.cssText = 'padding:8px 12px;border:none;border-radius:6px;background:rgba(244,67,54,0.1);cursor:pointer;font-size:12px;color:#f44336;flex:0 0 auto;';
-                deleteBtn.onclick = () => {
-                    if (reminderTimes.length > 1) {
-                        reminderTimes.splice(index, 1);
-                        renderTimeInputs();
-                        updateNextInfo();
-                    }
-                };
-                timeRow.appendChild(timeInput);
-                timeRow.appendChild(deleteBtn);
-                timeListContainer.appendChild(timeRow);
-            });
-        };
-        renderTimeInputs();
-        timeSection.appendChild(timeListContainer);
-
-        const addTimeBtn = document.createElement('button');
-        addTimeBtn.textContent = __tt("timer.addwarningstime");
-        addTimeBtn.style.cssText = 'width:100%;padding:10px;border:1px dashed var(--b3-theme-surface-light);border-radius:6px;background:transparent;color:var(--b3-theme-primary);cursor:pointer;font-size:13px;';
-        addTimeBtn.onclick = () => { reminderTimes.push('12:00'); renderTimeInputs(); updateNextInfo(); };
-        timeSection.appendChild(addTimeBtn);
-        content.appendChild(timeSection);
-
-        const nextInfo = document.createElement('div');
-        nextInfo.style.cssText = 'margin:-6px 0 18px 0;padding:10px 12px;border:1px solid var(--b3-theme-surface-light);border-radius:6px;background:var(--b3-theme-surface);color:var(--b3-theme-on-background);font-size:12px;line-height:1.5;';
-        content.appendChild(nextInfo);
-
-        // 循环结束设置（仅独立重复提醒显示）
-        const endDateSection = document.createElement('div');
-        endDateSection.style.cssText = 'margin-bottom:20px;display:none;'; // 默认隐藏
-        const endDateLabel = document.createElement('div');
-        endDateLabel.textContent = __tt("timer.endMode");
-        endDateLabel.style.cssText = 'font-size:14px;font-weight:500;margin-bottom:8px;';
-        endDateSection.appendChild(endDateLabel);
-        const endModeSelect = document.createElement('select');
-        endModeSelect.style.cssText = 'width:100%;padding:10px 12px;border:1px solid var(--b3-theme-surface-light);border-radius:6px;background:var(--b3-theme-surface);color:var(--b3-theme-on-background);font-size:14px;box-sizing:border-box;margin-bottom:8px;';
-        endModeSelect.innerHTML = `
-            <option value="never" ${selectedEndMode === 'never' ? 'selected' : ''}>${__tt("timer.neverEnds")}</option>
-            <option value="date" ${selectedEndMode === 'date' ? 'selected' : ''}>${__tt("timer.endsOnDate")}</option>
-            <option value="count" ${selectedEndMode === 'count' ? 'selected' : ''}>${__tt("timer.endsAfterCount")}</option>
-        `;
-        endDateSection.appendChild(endModeSelect);
-        const endDateInput = document.createElement('input');
-        endDateInput.type = 'date';
-        endDateInput.value = initialTaskRule?.until || existingReminder?.endDate || '';
-        endDateInput.style.cssText = 'width:100%;padding:10px 12px;border:1px solid var(--b3-theme-surface-light);border-radius:6px;background:var(--b3-theme-surface);color:var(--b3-theme-on-background);font-size:14px;box-sizing:border-box;';
-        endDateSection.appendChild(endDateInput);
-        const endCountRow = document.createElement('div');
-        endCountRow.style.cssText = 'display:none;align-items:center;gap:8px;';
-        const endCountPrefix = document.createElement('span');
-        endCountPrefix.textContent = __tt("timer.total2");
-        endCountPrefix.style.cssText = 'font-size:13px;color:var(--b3-theme-on-surface-light);';
-        const endCountInput = document.createElement('input');
-        endCountInput.type = 'number';
-        endCountInput.min = '1';
-        endCountInput.max = '200';
-        endCountInput.step = '1';
-        endCountInput.value = String(selectedMaxOccurrences);
-        endCountInput.style.cssText = 'width:96px;padding:10px 12px;border:1px solid var(--b3-theme-surface-light);border-radius:6px;background:var(--b3-theme-surface);color:var(--b3-theme-on-background);font-size:14px;box-sizing:border-box;';
-        const endCountSuffix = document.createElement('span');
-        endCountSuffix.textContent = __tt("timer.occurrencesIncludingThisOneUpTo");
-        endCountSuffix.style.cssText = 'font-size:13px;color:var(--b3-theme-on-surface-light);';
-        endCountRow.appendChild(endCountPrefix);
-        endCountRow.appendChild(endCountInput);
-        endCountRow.appendChild(endCountSuffix);
-        endDateSection.appendChild(endCountRow);
-        const syncEndModeControls = () => {
-            endDateInput.style.display = selectedEndMode === 'date' ? 'block' : 'none';
-            endCountRow.style.display = selectedEndMode === 'count' ? 'flex' : 'none';
-        };
-        const syncEndDateVisibility = () => {
-            const show = selectedInterval !== 'once';
-            endDateSection.style.display = show ? 'block' : 'none';
-            syncEndModeControls();
-        };
-        const syncEndDateConstraints = () => {
-            const startDate = String(dateInput.value || '').trim();
-            endDateInput.min = selectedInterval !== 'once' && startDate ? startDate : '';
-        };
-        endDateInput.onchange = () => {
-            try { updateNextInfo(); } catch (e) {}
-        };
-        endModeSelect.onchange = () => {
-            selectedEndMode = ['date', 'count'].includes(endModeSelect.value) ? endModeSelect.value : 'never';
-            syncEndModeControls();
-            try { updateNextInfo(); } catch (e) {}
-        };
-        endCountInput.oninput = () => {
-            selectedMaxOccurrences = __normalizeReminderMaxOccurrences(endCountInput.value) || 1;
-            try { updateNextInfo(); } catch (e) {}
-        };
-        const endDateHint = document.createElement('div');
-        endDateHint.textContent = __tt("timer.whenEndingByCountMultipleReminderTimesOnOne");
-        endDateHint.style.cssText = 'margin-top:6px;font-size:11px;color:var(--b3-theme-on-surface-light);';
-        endDateSection.appendChild(endDateHint);
-        content.appendChild(endDateSection);
-        syncEndDateVisibility();
-        syncEndDateConstraints();
-
-        const syncDraftFromTaskOnFollow = (previousMode) => {
-            if (repeatMode !== REMINDER_REPEAT_MODE_FOLLOW_TASK || previousMode === REMINDER_REPEAT_MODE_FOLLOW_TASK) return;
-            const dueDate = __normalizeReminderDateKey(taskContext.taskCompletionTime || '');
-            if (dueDate) dateInput.value = dueDate;
-            if (taskContext.taskRepeatRule?.enabled) {
-                const rule = taskContext.taskRepeatRule;
-                selectedInterval = __normalizeReminderInterval(rule.type || 'once');
-                intervalEvery = Math.max(1, Number(rule.every) || 1);
-                selectedWeekdays = __normalizeReminderWeekdays(rule.weekdays, rule.anchorDate || dueDate || dateInput.value);
-                selectedMonthlyMode = __normalizeReminderMonthlyMode(rule.monthlyMode || 'date');
-                selectedMonthDays = Array.isArray(rule.monthDays) ? rule.monthDays.slice() : undefined;
-                selectedMonthWeek = rule.monthWeek ? { ...rule.monthWeek } : undefined;
-                selectedCalendarMode = __normalizeReminderCalendarMode(rule.calendarMode || '', selectedInterval);
-                selectedTaskRepeatTrigger = __normalizeReminderTaskRepeatTrigger(rule.trigger || 'due');
-                selectedEndMode = rule.maxOccurrences > 0 ? 'count' : (rule.until ? 'date' : 'never');
-                selectedMaxOccurrences = __normalizeReminderMaxOccurrences(rule.maxOccurrences) || 1;
-                everyInput.value = String(intervalEvery);
-                endModeSelect.value = selectedEndMode;
-                endCountInput.value = String(selectedMaxOccurrences);
-                endDateInput.value = rule.until || '';
-                syncWeeklyWeekdaysVisibility();
-            }
-            nameInput.value = String(blockName || nameInput.value || '').trim();
-            Array.from(intervalGrid.children).forEach((child) => {
-                const selected = child.dataset.value === selectedInterval;
-                child.style.borderColor = selected ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface-light)';
-                child.style.background = selected ? 'var(--b3-theme-primary-light)' : 'var(--b3-theme-surface)';
-                child.style.color = selected ? 'var(--b3-theme-primary)' : 'var(--b3-theme-on-surface)';
-                child.style.fontWeight = selected ? '600' : '400';
-            });
-        };
-
-        const syncRepeatModeVisibility = () => {
-            syncRepeatModeOptions();
-            const follow = repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK;
-            intervalSection.style.display = follow ? 'none' : '';
-            dateSection.style.display = '';
-            endDateSection.style.display = !follow && selectedInterval !== 'once' ? 'block' : 'none';
-            nameInput.readOnly = follow;
-            nameInput.style.opacity = follow ? '0.72' : '1';
-            nameLabel.textContent = follow ? __tt("timer.taskName") : __tt("timer.warningsname");
-            intervalLabel.textContent = follow ? __tt("timer.taskrepeat") : __tt("timer.warningsinterval");
-            endDateLabel.textContent = follow ? __tt("timer.taskrepeatend") : __tt("timer.endMode");
-            dateHint.textContent = follow
-                ? (taskContext.taskRepeatRule?.enabled === true && taskContext.taskRepeatRule.trigger === 'checkin'
-                    ? __tt("timer.checkInDatesFollowTheTaskSRepeatSchedule")
-                    : __tt("timer.youCanAdjustTheCurrentDueDateTaskHorizon"))
-                : __tt("timer.aFutureDateCanBeTheStartOfA");
-            try { syncDateLabel(); } catch (e) {}
-            try { syncTaskRepeatTriggerVisibility(); } catch (e) {}
-            repeatModeHint.textContent = follow
-                ? __tt("timer.theTaskControlsDatesAndRepeatsTheReminderControls")
-                : (hasTaskRepeat
-                    ? __tt("timer.standaloneRemindersDoNotChangeTheTaskSDue")
-                    : __tt("timer.thisReminderRunsIndependentlyAndDoesNotChangeTask"));
-        };
-        syncRepeatModeVisibility();
-
-        const noteSection = document.createElement('div');
-        noteSection.style.cssText = 'margin-bottom:20px;';
-        const noteLabel = document.createElement('div');
-        noteLabel.textContent = __tt("timer.noteOptional");
-        noteLabel.style.cssText = 'font-size:14px;font-weight:500;margin-bottom:8px;';
-        noteSection.appendChild(noteLabel);
-        const noteInput = document.createElement('input');
-        noteInput.type = 'text';
-        noteInput.placeholder = __tt("timer.forExampleCompleteDailyReview");
-        noteInput.value = existingReminder?.note || '';
-        noteInput.style.cssText = 'width:100%;padding:10px 12px;border:1px solid var(--b3-theme-surface-light);border-radius:6px;background:var(--b3-theme-surface);color:var(--b3-theme-on-background);font-size:14px;box-sizing:border-box;';
-        noteSection.appendChild(noteInput);
-        content.appendChild(noteSection);
-        dialog.appendChild(content);
-
-        const btnRow = document.createElement('div');
-        btnRow.style.cssText = 'display:flex;gap:12px;margin-top:20px;';
-        let deleteBtn = null;
-        if (existingReminder) {
-            deleteBtn = document.createElement('button');
-            deleteBtn.type = 'button';
-            deleteBtn.textContent = __tt("timer.deletewarnings");
-            deleteBtn.style.cssText = 'flex:1;padding:12px;border:1px solid rgba(244,67,54,0.22);border-radius:8px;background:rgba(244,67,54,0.08);color:#f44336;cursor:pointer;font-size:14px;font-weight:500;';
+        // ---- Actions ----
+        if (deleteBtn) {
             deleteBtn.onclick = async () => {
                 if (isDraftMode) {
                     closeDialog({ action: 'clear' });
@@ -43965,16 +43981,14 @@ window.__setTomatoFloatState = function (payload) {
                     dateKey: dialogOptions.occurrenceDateKey,
                     timeKey: dialogOptions.occurrenceTimeKey,
                     fallbackDateKey: dateInput.value,
-                    fallbackTimeKey: Array.isArray(reminderTimes)
-                        ? reminderTimes.find((item) => String(item || '').trim())
-                        : '',
+                    fallbackTimeKey: reminderTimes.find((item) => String(item || '').trim()) || '',
                 });
                 const occurrenceDateKey = occurrence.dateKey;
                 const occurrenceTimeKey = occurrence.timeKey;
                 const deleteScope = await __chooseReminderDeleteScope(existingReminder, occurrenceDateKey, occurrenceTimeKey);
                 if (!deleteScope) return;
-                try { deleteBtn.disabled = true; } catch (e) {}
-                try { saveBtn.disabled = true; } catch (e) {}
+                deleteBtn.disabled = true;
+                saveBtn.disabled = true;
                 const success = deleteScope === 'current'
                     ? await __deleteReminderOccurrence(blockId, occurrenceDateKey, occurrenceTimeKey, { occurrenceNumber: existingReminder?.trigger === 'complete' ? __normalizeReminderTaskRepeatState(existingReminder.repeatState).occurrenceCount : null })
                     : await deleteBlockReminder(blockId);
@@ -43984,31 +43998,27 @@ window.__setTomatoFloatState = function (payload) {
                     try { refreshReminderDockPanel(); } catch (e) {}
                 } else {
                     showMiniToast(__tt("timer.deleteFailed3"));
-                    try { deleteBtn.disabled = false; } catch (e) {}
-                    try { saveBtn.disabled = false; } catch (e) {}
+                    deleteBtn.disabled = false;
+                    saveBtn.disabled = false;
                 }
             };
         }
-        const saveBtn = document.createElement('button');
-        saveBtn.type = 'button';
-        saveBtn.textContent = existingReminder ? __tt("timer.saveChanges") : __tt("timer.addReminder");
-        saveBtn.style.cssText = 'flex:1;padding:12px;border:none;border-radius:8px;background:var(--b3-theme-primary);color:white;cursor:pointer;font-size:14px;font-weight:500;';
         let reminderSaveRunning = false;
         saveBtn.onclick = async () => {
-            if (reminderSaveRunning) return;
+            if (reminderSaveRunning || dialog.inert) return;
             reminderSaveRunning = true;
-            try { saveBtn.disabled = true; } catch (e) {}
-            try { if (deleteBtn) deleteBtn.disabled = true; } catch (e) {}
+            saveBtn.disabled = true;
+            if (deleteBtn) deleteBtn.disabled = true;
             const resetSaveBusy = () => {
                 reminderSaveRunning = false;
-                try { saveBtn.disabled = false; } catch (e) {}
-                try { if (deleteBtn) deleteBtn.disabled = false; } catch (e) {}
+                saveBtn.disabled = false;
+                if (deleteBtn) deleteBtn.disabled = false;
             };
             const normalizedTimes = Array.from(new Set((reminderTimes || [])
                 .map(t => String(t || '').trim())
                 .filter(Boolean)));
             if (normalizedTimes.length === 0) normalizedTimes.push('09:00');
-            const startDate = String(dateInput.value || '').trim() || formatDateKey(new Date());
+            const startDate = String(dateInput.value || '').trim() || (canPostponeOccurrence() && lastAcceptedDueDate) || formatDateKey(new Date());
             const monthRule = { trigger: selectedTaskRepeatTrigger, type: selectedInterval, every: intervalEvery, monthlyMode: selectedTaskRepeatTrigger === 'complete' ? 'date' : selectedMonthlyMode, calendarMode: selectedCalendarMode, monthDays: getSelectedMonthDays(), monthWeek: getSelectedMonthWeek(), anchorDate: startDate };
             if (__monthRepeatCore.isExplicit(monthRule) && !__monthRepeatCore.nextDateKey(monthRule, startDate, true)) {
                 showMiniToast(__tt("timer.selectAtLeastOneValidDayOfTheMonth"));
@@ -44036,13 +44046,20 @@ window.__setTomatoFloatState = function (payload) {
                     }, maxOccurrences) : ''));
             if (repeatMode === REMINDER_REPEAT_MODE_MANUAL && selectedTaskRepeatTrigger !== 'complete' && maxOccurrences > 0 && !endDate) {
                 showMiniToast(__tt("timer.cannotCalculateTheEndDateCheckTheRepeatSettings"));
-                try { endCountInput.focus(); } catch (e) {}
+                endCountInput.focus();
                 resetSaveBusy();
                 return;
             }
             if (selectedInterval !== 'once' && endDate && endDate < startDate) {
                 showMiniToast(__tt("timer.theEndDateCannotBeEarlierThanTheStart"));
-                try { endDateInput.focus(); } catch (e) {}
+                endDateInput.focus();
+                resetSaveBusy();
+                return;
+            }
+            // A due date that differs from the task's without a chosen scope (for example the
+            // default for an overdue task) must not reschedule a repeating task silently.
+            if (canPostponeOccurrence() && !followDateScope && taskContext.taskCompletionTime
+                && startDate !== taskContext.taskCompletionTime && !await chooseFollowDateScope(startDate)) {
                 resetSaveBusy();
                 return;
             }
@@ -44113,6 +44130,8 @@ window.__setTomatoFloatState = function (payload) {
                         repeatMode,
                         taskId: '',
                         completionTime: startDate,
+                        repeatScope: canPostponeOccurrence() ? followDateScope : '',
+                        repeatDateBaseline: canPostponeOccurrence() ? repeatDateBaseline : '',
                         repeatRule: taskRepeatRuleDraft.enabled ? taskRepeatRuleDraft : null,
                         taskStartDate: taskContext.taskStartDate,
                         taskCompletionTime: taskContext.taskCompletionTime,
@@ -44128,6 +44147,8 @@ window.__setTomatoFloatState = function (payload) {
                     repeatMode,
                     taskId: existingReminder?.taskId || blockId,
                     completionTime: startDate,
+                    repeatScope: canPostponeOccurrence() ? followDateScope : '',
+                    repeatDateBaseline: canPostponeOccurrence() ? repeatDateBaseline : '',
                     repeatRule: taskRepeatRuleDraft.enabled ? taskRepeatRuleDraft : null,
                     source: 'tomato-reminder-dialog',
                 }, { existingReminder });
@@ -44136,9 +44157,9 @@ window.__setTomatoFloatState = function (payload) {
                 resetSaveBusy();
                 return;
             }
-            const success = saveResult?.ok === true;
-            if (success) {
-                showMiniToast(existingReminder ? __tt("timer.reminderUpdated") : __tt("timer.warningsadded"));
+            if (saveResult?.ok === true) {
+                if (nextReminderMissing) showMiniToast(__tt("timer.reminderSavedButWillNotFire"), 3200);
+                else showMiniToast(existingReminder ? __tt("timer.reminderUpdated") : __tt("timer.warningsadded"));
                 closeDialog();
                 try { refreshReminderDockPanel(); } catch (e) {}
             } else {
@@ -44146,14 +44167,89 @@ window.__setTomatoFloatState = function (payload) {
                 resetSaveBusy();
             }
         };
-        if (deleteBtn) btnRow.appendChild(deleteBtn);
-        btnRow.appendChild(saveBtn);
-        dialog.appendChild(btnRow);
-        try { updateNextInfo(); } catch (e) {}
+
+        // Backdrop clicks and Escape only dismiss an untouched dialog, so edits are not lost by accident.
+        let dirty = false;
+        ['input', 'change'].forEach((type) => content.addEventListener(type, () => { dirty = true; }));
+        content.addEventListener('click', (event) => { if (event.target.closest('button')) dirty = true; });
+        const dismiss = () => { if (!dirty && !dialog.inert) closeDialog(); };
+        backdrop.onclick = (event) => { if (event.target === backdrop) dismiss(); };
+        dialog.addEventListener('keydown', (event) => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            dismiss();
+        });
+
+        refresh();
         backdrop.appendChild(dialog);
         document.body.appendChild(backdrop);
-        backdrop.onclick = (e) => { if (e.target === backdrop) closeDialog(); };
+        dialog.focus();
         return draftResult;
+    }
+
+    function ensureReminderDialogStyles() {
+        if (document.getElementById('tomato-reminder-dialog-styles')) return;
+        const style = document.createElement('style');
+        style.id = 'tomato-reminder-dialog-styles';
+        style.textContent = `
+            #tomato-reminder-backdrop { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.4); }
+            #tomato-reminder-dialog {
+                --rd-line: var(--b3-border-color, var(--b3-theme-surface-light));
+                --rd-muted: var(--b3-theme-on-surface-light);
+                --rd-control: 32px;
+                display: flex; flex-direction: column; width: min(440px, 92vw); max-height: 85vh;
+                border: 1px solid var(--rd-line); border-radius: 10px; outline: none;
+                background: var(--b3-theme-background); color: var(--b3-theme-on-background);
+                box-shadow: 0 8px 32px rgba(0, 0, 0, 0.24); font-size: 13px; line-height: 1.5;
+            }
+            #tomato-reminder-dialog.is-mobile { --rd-control: 40px; position: fixed; left: 0; right: 0; bottom: 0; width: 100%; max-height: 90vh; border: 0; border-radius: 14px 14px 0 0; font-size: 14px; }
+            #tomato-reminder-dialog, #tomato-reminder-dialog * { box-sizing: border-box; }
+            #tomato-reminder-dialog [hidden] { display: none !important; }
+            #tomato-reminder-dialog button { font: inherit; cursor: pointer; }
+            #tomato-reminder-dialog button:disabled { opacity: 0.5; cursor: not-allowed; }
+            .tomato-rd-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 10px 4px 16px; }
+            .tomato-rd-title { font-size: 15px; font-weight: 600; }
+            .tomato-rd-close { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--rd-muted); font-size: 20px; line-height: 1; }
+            .tomato-rd-close:hover, .tomato-rd-link:hover { background: var(--b3-theme-surface); }
+            .tomato-rd-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 12px; padding: 8px 16px 14px; }
+            .tomato-rd-group, .tomato-rd-field { display: flex; flex-direction: column; min-width: 0; flex: none; }
+            .tomato-rd-group { gap: 12px; }
+            .tomato-rd-field { gap: 6px; }
+            .tomato-rd-label, .tomato-rd-hint, .tomato-rd-next { font-size: 12px; color: var(--rd-muted); }
+            .tomato-rd-hint:empty { display: none; }
+            .tomato-rd-next.is-warning { color: var(--b3-theme-error); }
+            .tomato-rd-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+            .tomato-rd-input {
+                width: 100%; height: var(--rd-control); padding: 0 10px; border: 1px solid var(--rd-line); border-radius: 6px;
+                background: var(--b3-theme-background); color: inherit; font: inherit;
+            }
+            .tomato-rd-input.is-short { width: 84px; }
+            .tomato-rd-input:disabled { opacity: 0.6; }
+            .tomato-rd-input:focus-visible, .tomato-rd-time:focus-within { outline: none; border-color: var(--b3-theme-primary); }
+            .tomato-rd-input[readonly] { height: auto; padding: 0; border: 0; background: transparent; font-size: 14px; font-weight: 600; text-overflow: ellipsis; }
+            .tomato-rd-seg { display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: var(--b3-theme-surface); }
+            .tomato-rd-seg > button { flex: 1 1 auto; min-width: 0; height: calc(var(--rd-control) - 4px); padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--b3-theme-on-surface); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .tomato-rd-seg > button.is-selected { background: var(--b3-theme-background); color: var(--b3-theme-primary); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14); }
+            .tomato-rd-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+            .tomato-rd-chips > button { min-width: 52px; height: var(--rd-control); padding: 0 10px; border: 1px solid var(--rd-line); border-radius: 6px; background: transparent; color: var(--b3-theme-on-surface); white-space: nowrap; }
+            .tomato-rd-chips.is-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+            .tomato-rd-chips.is-week > button { min-width: 0; padding: 0; }
+            .tomato-rd-chips > button:hover { background: var(--b3-theme-surface); }
+            .tomato-rd-chips > button.is-selected { border-color: var(--b3-theme-primary); background: color-mix(in srgb, var(--b3-theme-primary) 12%, transparent); color: var(--b3-theme-primary); font-weight: 600; }
+            .tomato-rd-times { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+            .tomato-rd-time { display: flex; align-items: center; border: 1px solid var(--rd-line); border-radius: 6px; }
+            .tomato-rd-time > input { height: calc(var(--rd-control) - 2px); padding: 0 6px 0 10px; border: 0; outline: none; background: transparent; color: inherit; font: inherit; }
+            .tomato-rd-time > button { width: 26px; height: calc(var(--rd-control) - 2px); padding: 0; border: 0; background: transparent; color: var(--rd-muted); font-size: 16px; line-height: 1; }
+            .tomato-rd-time > button:hover { color: var(--b3-theme-error); }
+            .tomato-rd-link { height: var(--rd-control); padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--b3-theme-primary); }
+            .tomato-rd-footer { display: flex; flex-direction: column; gap: 10px; padding: 10px 16px max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--rd-line); }
+            .tomato-rd-actions { display: flex; align-items: center; gap: 8px; }
+            .tomato-rd-btn { height: var(--rd-control); padding: 0 16px; border: 0; border-radius: 6px; }
+            .tomato-rd-btn.is-primary { min-width: 96px; margin-left: auto; background: var(--b3-theme-primary); color: var(--b3-theme-on-primary, #fff); font-weight: 600; }
+            .tomato-rd-btn.is-danger { padding: 0 8px; background: transparent; color: var(--b3-theme-error); }
+            .tomato-rd-btn.is-danger:hover { background: color-mix(in srgb, var(--b3-theme-error) 10%, transparent); }
+        `;
+        document.head.appendChild(style);
     }
     
     let lastCheckedDate = null;
@@ -44571,7 +44667,7 @@ window.__setTomatoFloatState = function (payload) {
         const repeatState = reminder?.repeatState || {};
         const count = Math.max(1, Number(repeatState.occurrenceCount) || 1);
         if (Number(reminder?.maxOccurrences) > 0 && count > Number(reminder.maxOccurrences)) return '';
-        if (repeatState.lastCompletedAt && !repeatState.lastInstanceDue) return '';
+        if ((repeatState.lastCompletedAt || (repeatState.lastAdvancedAt && repeatState.lastInstanceStart)) && !repeatState.lastInstanceDue) return '';
         const dateKey = __normalizeReminderDateKey(repeatState.lastInstanceDue || __getStartDateKey(reminder));
         return reminder.endDate && dateKey > reminder.endDate ? '' : dateKey;
     };
@@ -44734,8 +44830,8 @@ window.__setTomatoFloatState = function (payload) {
             if (isNaN(anchor.getTime())) return null;
             const fromDay = new Date(from);
             fromDay.setHours(0, 0, 0, 0);
-            const dayMs = 86400000;
-            let diffDays = Math.floor((fromDay.getTime() - anchor.getTime()) / dayMs);
+            // Calendar-day difference: dividing milliseconds drifts across DST changes.
+            let diffDays = __getReminderLocalDayOrdinal(fromDay) - __getReminderLocalDayOrdinal(anchor);
             if (!Number.isFinite(diffDays)) diffDays = 0;
             if (diffDays < 0) diffDays = 0;
             let offset = diffDays % every;
@@ -44979,7 +45075,7 @@ window.__setTomatoFloatState = function (payload) {
             monthDays: rule.monthDays,
             monthWeek: rule.monthWeek,
             calendarMode: rule.calendarMode,
-            startDate: monthlyAnchor || followKey,
+            startDate: monthlyAnchor || __normalizeReminderDateKey(rule.anchorDate) || followKey,
             endDate: rule.until || undefined,
             taskStartDate: '',
             taskCompletionTime: '',
@@ -45043,155 +45139,31 @@ window.__setTomatoFloatState = function (payload) {
         }
         return { version: 1, records };
     };
-    const __getReminderScheduleRecordEntrySignature = (scheduleMap) => JSON.stringify(
-        Object.entries(__sanitizeReminderNotificationSchedules(scheduleMap))
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([deviceId, schedule]) => [
-                deviceId,
-                (Array.isArray(schedule?.entries) ? schedule.entries : [])
-                    .map((entry) => [
-                        String(entry?.occurrenceKey || '').trim(),
-                        normalizeNotificationId(entry?.id),
-                    ]),
-            ])
-    );
-    async function __loadReminderScheduleRecordLedger() {
-        try {
-            try { __tomatoFileTextCache.delete(REMINDER_DEVICE_SCHEDULE_RECORD_FILE); } catch (e) {}
-            const file = await __tomatoGetFileText(REMINDER_DEVICE_SCHEDULE_RECORD_FILE);
-            if (!file?.exists || !String(file.text || '').trim()) {
-                return { ledger: __normalizeReminderScheduleRecordLedger({}), sourceCount: 0 };
-            }
-            const parsed = JSON.parse(file.text);
-            const sourceCount = Array.isArray(parsed?.records) ? parsed.records.length : 0;
-            return { ledger: __normalizeReminderScheduleRecordLedger(parsed), sourceCount };
-        } catch (e) {
-            return { ledger: __normalizeReminderScheduleRecordLedger({}), sourceCount: 0 };
-        }
-    }
-    async function __saveReminderScheduleRecordLedger(ledger) {
-        try {
-            await __tomatoEnsureDir(PLUGIN_STORAGE_DIR);
-            return await __tomatoPutFileText(
-                REMINDER_DEVICE_SCHEDULE_RECORD_FILE,
-                JSON.stringify(__normalizeReminderScheduleRecordLedger(ledger), null, 2)
-            );
-        } catch (e) {
-            return false;
-        }
-    }
-    async function __retainReminderDeviceScheduleRecordsNow(blockId, reminderOrScheduleMap, reason, options = {}) {
-        const entityId = String(blockId || reminderOrScheduleMap?.blockId || '').trim();
-        if (!entityId) return false;
-        const rawMap = reminderOrScheduleMap?.notificationSchedules || reminderOrScheduleMap || {};
-        const scheduleMap = __sanitizeReminderNotificationSchedules(rawMap);
-        if (options?.includeLocalRegistry !== false) {
-            const localSchedule = __getReminderCurrentDeviceRegistrySchedule(entityId);
-            if (__hasValidReminderDeviceScheduleEntries(localSchedule)
-                && !__hasValidReminderDeviceScheduleEntries(scheduleMap[SYNC_DEVICE_ID])) {
-                scheduleMap[SYNC_DEVICE_ID] = __sanitizeReminderNotificationSchedules({ [SYNC_DEVICE_ID]: localSchedule })[SYNC_DEVICE_ID];
-            }
-        }
-        const occurrenceKeys = Array.from(new Set(
-            (Array.isArray(options?.occurrenceKeys) ? options.occurrenceKeys : [])
-                .map((key) => String(key || '').trim())
-                .filter(Boolean)
-        ));
-        if (occurrenceKeys.length > 0) {
-            const occurrenceSet = new Set(occurrenceKeys);
-            for (const [deviceId, schedule] of Object.entries(scheduleMap)) {
-                const entries = (Array.isArray(schedule?.entries) ? schedule.entries : []).filter((entry) => {
-                    const key = String(entry?.occurrenceKey || '').trim()
-                        || __reminderOccurrenceKey(entry?.dateKey, entry?.timeKey);
-                    return key && occurrenceSet.has(key);
-                });
-                if (entries.length > 0) scheduleMap[deviceId] = { ...schedule, entries };
-                else delete scheduleMap[deviceId];
-            }
-        }
-        const sourcePlanKey = String(options?.sourcePlanKey || '').trim();
-        const entrySignature = __getReminderScheduleRecordEntrySignature(scheduleMap);
-        const key = JSON.stringify([entityId, String(reason || '').trim(), sourcePlanKey, occurrenceKeys, entrySignature]);
-        const loaded = await __loadReminderScheduleRecordLedger();
-        if (loaded.ledger.records.some((record) => String(record?.key || '') === key)) {
-            if (loaded.sourceCount !== loaded.ledger.records.length) {
-                await __saveReminderScheduleRecordLedger(loaded.ledger);
-            }
-            return false;
-        }
-        const nowMs = Date.now();
-        loaded.ledger.records.push({
-            key,
-            entityId,
-            reason: String(reason || '').trim(),
-            sourcePlanKey,
-            retainedAt: new Date(nowMs).toISOString(),
-            retainedAtMs: nowMs,
-            expiresAt: new Date(nowMs + REMINDER_DEVICE_SCHEDULE_RECORD_RETENTION_MS).toISOString(),
-            expiresAtMs: nowMs + REMINDER_DEVICE_SCHEDULE_RECORD_RETENTION_MS,
-            occurrenceKeys,
-            notificationSchedules: scheduleMap,
-        });
-        return await __saveReminderScheduleRecordLedger(loaded.ledger);
-    }
-    async function __reconcileReminderScheduleRecordLedgerNow() {
-        const loaded = await __loadReminderScheduleRecordLedger();
-        let changed = loaded.sourceCount !== loaded.ledger.records.length;
-        if (isMobileDevice() && shouldPreferDeviceNotificationBackend()) {
-            const localRegistry = __getReminderDeviceScheduleRegistry();
-            for (const record of loaded.ledger.records) {
-                const current = record.notificationSchedules?.[SYNC_DEVICE_ID];
-                if (String(current?.canceledAt || '').trim()) continue;
-                const fallback = localRegistry[String(record.entityId || '').trim()];
-                const fallbackSourceSignature = String(fallback?.sourceSignature || '').trim();
-                const fallbackUpdatedAtMs = Date.parse(String(fallback?.updatedAt || '')) || 0;
-                const fallbackMatches = !!fallback && (
-                    (fallbackSourceSignature && fallbackSourceSignature === String(record.sourcePlanKey || '').trim())
-                    || (!fallbackSourceSignature && fallbackUpdatedAtMs <= Number(record.retainedAtMs || 0))
-                );
-                const source = __hasValidReminderDeviceScheduleEntries(current)
-                    ? current
-                    : (fallbackMatches ? fallback : null);
-                if (!__hasValidReminderDeviceScheduleEntries(source)) continue;
-                const occurrenceSet = new Set(record.occurrenceKeys || []);
-                const entries = __getValidReminderDeviceScheduleEntries(source).filter((entry) => {
-                    if (occurrenceSet.size === 0) return true;
-                    const key = String(entry?.occurrenceKey || '').trim()
-                        || __reminderOccurrenceKey(entry?.dateKey, entry?.timeKey);
-                    return !!key && occurrenceSet.has(key);
-                });
-                if (entries.length === 0) continue;
-                await __cancelReminderDeviceScheduleEntries(entries);
-                const canceledAt = new Date().toISOString();
-                record.notificationSchedules[SYNC_DEVICE_ID] = {
-                    ...(source || {}),
-                    clientKind: 'mobile',
-                    status: 'canceled',
-                    canceledAt,
-                    cancelReason: String(record.reason || 'remote-change').trim() || 'remote-change',
-                    entries,
-                };
-                changed = true;
-            }
-        }
-        if (changed) await __saveReminderScheduleRecordLedger(loaded.ledger);
-        return changed;
-    }
-    let __reminderScheduleRecordLedgerMutation = Promise.resolve();
-    const __queueReminderScheduleRecordLedgerMutation = (operation) => {
-        const run = __reminderScheduleRecordLedgerMutation.catch(() => {}).then(operation);
-        __reminderScheduleRecordLedgerMutation = run.catch(() => {});
-        return run;
-    };
-    async function __retainReminderDeviceScheduleRecords(blockId, reminderOrScheduleMap, reason, options = {}) {
-        return await __queueReminderScheduleRecordLedgerMutation(
-            () => __retainReminderDeviceScheduleRecordsNow(blockId, reminderOrScheduleMap, reason, options)
-        );
-    }
+    let __legacyReminderScheduleReconcileFlight = null;
     async function __reconcileReminderScheduleRecordLedger() {
-        return await __queueReminderScheduleRecordLedgerMutation(
-            () => __reconcileReminderScheduleRecordLedgerNow()
-        );
+        if (!isMobileDevice() || !shouldPreferDeviceNotificationBackend()) return;
+        if (__legacyReminderScheduleReconcileFlight) return await __legacyReminderScheduleReconcileFlight;
+        const flight = (async () => {
+            __tomatoFileTextCache.delete(REMINDER_DEVICE_SCHEDULE_RECORD_FILE);
+            const file = await __tomatoGetFileText(REMINDER_DEVICE_SCHEDULE_RECORD_FILE);
+            if (!file?.exists) return;
+            const { records } = __normalizeReminderScheduleRecordLedger(JSON.parse(file.text));
+            for (const record of records) {
+                const legacy = record.notificationSchedules?.[SYNC_DEVICE_ID];
+                if (legacy?.canceledAt || legacy?.status === 'canceled') continue;
+                const current = __getReminderCurrentDeviceRegistrySchedule(record.entityId);
+                const fallback = current && Date.parse(current.updatedAt) <= record.retainedAtMs
+                    && current.sourceSignature && current.sourceSignature === record.sourcePlanKey ? current : null;
+                const schedule = legacy?.entries?.length ? legacy : fallback;
+                if (!schedule) continue;
+                const keys = new Set(record.occurrenceKeys);
+                const entries = __getLiveReminderDeviceEntries(schedule).filter(entry =>
+                    !keys.size || keys.has(entry.occurrenceKey || __reminderOccurrenceKey(entry.dateKey, entry.timeKey)));
+                await __cancelReminderDeviceScheduleEntries(entries);
+            }
+        })();
+        __legacyReminderScheduleReconcileFlight = flight;
+        try { await flight; } finally { __legacyReminderScheduleReconcileFlight = null; }
     }
 
     const __listReminderOccurrencesForSubscription = async (options = {}) => {
@@ -45343,8 +45315,7 @@ window.__setTomatoFloatState = function (payload) {
                 const today0 = new Date(to);
                 today0.setHours(0, 0, 0, 0);
                 if (endKey && formatDateKey(today0) > endKey) today0.setTime(new Date(endKey + 'T00:00:00').getTime());
-                const dayMs = 86400000;
-                let diffDays = Math.floor((today0.getTime() - anchor.getTime()) / dayMs);
+                let diffDays = __getReminderLocalDayOrdinal(today0) - __getReminderLocalDayOrdinal(anchor);
                 if (!Number.isFinite(diffDays) || diffDays < 0) return null;
                 diffDays = diffDays - (diffDays % every);
                 let candidate = new Date(anchor);
@@ -45440,7 +45411,7 @@ window.__setTomatoFloatState = function (payload) {
                     for (let i = 0; i < 130000; i += 1) {
                         if (candidate.getTime() < anchor.getTime()) break;
                         const info = __getReminderLunarDateInfo(candidate);
-                        if (info && info.day === anchorInfo.day && info.isLeap === anchorInfo.isLeap) {
+                        if (__isReminderLunarMonthlyDay(info, anchorInfo)) {
                             const diffMonths = __getReminderLunarMonthIndex(info) - anchorIndex;
                             if (diffMonths >= 0 && diffMonths % every === 0) {
                                 const dk = formatDateKey(candidate);
@@ -45599,39 +45570,10 @@ window.__setTomatoFloatState = function (payload) {
             lastCheckedDate = currentDate;
             notifiedReminders.clear();
         }
-        const reminders = await queryAllReminderBlocks();
-        
-        // 🔧 修复：每次检查时都尝试清理孤立的系统通知预约，避免已删除的提醒到点仍弹窗
-        // 桌面端使用实时提醒，不预先预约；移动端使用预先预约机制
-        // 只使用 isMobileDevice()，确保桌面端不使用预约机制
-        const isMobile = isMobileDevice();
-        if (isMobile) {
-            // 先清理孤立的预约（使用最新读取到的提醒列表）
-            try {
-                const lastCleanupAt = checkReminders._lastOrphanCleanupAt || 0;
-                // 每分钟最多清理一次，避免频繁操作
-                if (Date.now() - lastCleanupAt > 60 * 1000) {
-                    checkReminders._lastOrphanCleanupAt = Date.now();
-                    try { await __cleanupOrphanReminderDeviceSchedules(reminders); } catch (e) {}
-                }
-            } catch (e) {}
-            
-            // 移动端：同步或取消提醒预约
-            const lastAt = checkReminders._lastDeviceScheduleSyncAt || 0;
-            if (Date.now() - lastAt > 5 * 60 * 1000) {
-                checkReminders._lastDeviceScheduleSyncAt = Date.now();
-                try { await __syncReminderDeviceSchedulesFromList(reminders); } catch (e) {}
-            }
-        } else if (reminderSettings.systemNotificationEnabled) {
-            // 桌面端：只清理孤立的预约，不预先预约（使用实时提醒模式）
-            try {
-                const lastCleanupAt = checkReminders._lastOrphanCleanupAt || 0;
-                if (Date.now() - lastCleanupAt > 60 * 1000) {
-                    checkReminders._lastOrphanCleanupAt = Date.now();
-                    try { await __cleanupOrphanReminderDeviceSchedules(reminders); } catch (e) {}
-                }
-            } catch (e) {}
-        }
+        const lastScheduleCheck = checkReminders._lastDeviceScheduleSyncAt || 0;
+        const reconcileSchedules = nowMs - lastScheduleCheck > 5 * 60000;
+        if (reconcileSchedules) checkReminders._lastDeviceScheduleSyncAt = nowMs;
+        const reminders = reconcileSchedules ? await __syncAllReminderDeviceSchedules() : await queryAllReminderBlocks(false);
         for (const reminder of reminders) {
             if (!reminder.enabled) continue;
             const occurrences = __collectReminderOccurrencesInRange(
@@ -45701,19 +45643,7 @@ window.__setTomatoFloatState = function (payload) {
                 // 桌面端：先清理旧预约，再发送实时通知
                 // 避免同时触发两个通知
                 (async () => {
-                    try {
-                        const registry = __getReminderDeviceScheduleRegistry();
-                        const blockId = String(reminder?.blockId || '').trim();
-                        if (registry[blockId]?.entries?.length) {
-                            const entries = registry[blockId].entries;
-                            Logger.info(`🧹 桌面端发送通知前：清理 ${entries.length} 个旧预约`);
-                            for (const entry of entries) {
-                                try { await cancelDeviceNotificationCompat(entry.id); } catch (e) {}
-                            }
-                            delete registry[blockId];
-                            __saveReminderDeviceScheduleRegistry(registry);
-                        }
-                    } catch (e) {}
+                    try { await __clearReminderDeviceSchedule(reminder?.blockId, reminder); } catch (e) {}
                     // 发送实时通知
                     const notificationId = await sendDeviceNotificationCompat(title, fullMessage, { timeoutType: 'never' }).catch(() => -1);
                     __rememberActiveReminderNotification(reminder?.blockId, currentDate, time, notificationId);
@@ -45742,37 +45672,6 @@ window.__setTomatoFloatState = function (payload) {
         if (reminderCheckTimer) clearInterval(reminderCheckTimer);
         reminderCheckTimer = __tomatoTrackInterval(checkReminders, reminderSettings.checkInterval || 60000);
         try { checkReminders(); } catch (e) {}
-        
-        // 🔧 修复：桌面端启动时立即清理所有旧的系统通知预约
-        // 避免旧的预约在到点时触发通知
-        // 只使用 isMobileDevice()，确保桌面端不使用预约机制
-        const isMobile = isMobileDevice();
-        if (!isMobile) {
-            // 桌面端：立即清理所有旧的预约
-            (async () => {
-                try {
-                    const registry = __getReminderDeviceScheduleRegistry();
-                    const entriesToCancel = [];
-                    for (const [blockId, schedule] of Object.entries(registry)) {
-                        if (schedule?.entries?.length) {
-                            for (const entry of schedule.entries) {
-                                entriesToCancel.push(entry);
-                            }
-                        }
-                    }
-                    if (entriesToCancel.length > 0) {
-                        Logger.info(`🧹 桌面端启动：清理 ${entriesToCancel.length} 个旧的通知预约`);
-                        for (const entry of entriesToCancel) {
-                            try { await cancelDeviceNotificationCompat(entry.id); } catch (e) {}
-                        }
-                        // 清空本地注册表
-                        __saveReminderDeviceScheduleRegistry({});
-                    }
-                } catch (e) {
-                    Logger.warn('🧹 清理旧预约失败:', e);
-                }
-            })();
-        }
         
         Logger.info('提醒检查已启动');
     }
@@ -45844,69 +45743,22 @@ window.__setTomatoFloatState = function (payload) {
         __reminderTaskAttrSyncTimers.clear();
     }
 
-    const __buildFollowTaskReminderContextPatch = (storedInput, taskContextInput) => {
-        const stored = storedInput && typeof storedInput === 'object' && !Array.isArray(storedInput) ? storedInput : {};
-        const taskContext = taskContextInput && typeof taskContextInput === 'object' ? taskContextInput : {};
-        if (__getReminderRepeatMode(stored) !== REMINDER_REPEAT_MODE_FOLLOW_TASK) return null;
-        const parsedRule = __parseReminderTaskRepeatRule(taskContext.taskRepeatRule || '');
-        const taskRepeatRule = parsedRule?.enabled ? parsedRule : null;
-        const taskStartDate = __normalizeReminderDateKey(taskContext.taskStartDate || '');
-        const taskCompletionTime = __normalizeReminderDateKey(taskContext.taskCompletionTime || '');
-        const taskRepeatState = taskRepeatRule
-            ? __normalizeReminderTaskRepeatState(taskContext.taskRepeatState)
-            : null;
-        const startDate = taskRepeatRule?.trigger === 'checkin'
-            ? __normalizeReminderDateKey(taskRepeatRule.anchorDate || stored.startDate || '')
-            : (taskCompletionTime || __normalizeReminderDateKey(stored.startDate || ''));
-        const storedRule = __parseReminderTaskRepeatRule(stored.taskRepeatRule || '');
-        const storedState = taskRepeatRule
-            ? __normalizeReminderTaskRepeatState(stored.taskRepeatState)
-            : null;
-        const changed = __normalizeReminderDateKey(stored.taskStartDate || '') !== taskStartDate
-            || __normalizeReminderDateKey(stored.taskCompletionTime || '') !== taskCompletionTime
-            || JSON.stringify(storedRule) !== JSON.stringify(taskRepeatRule)
-            || JSON.stringify(storedState) !== JSON.stringify(taskRepeatState)
-            || __normalizeReminderDateKey(stored.startDate || '') !== startDate;
-        if (!changed) return null;
-        return { taskStartDate, taskCompletionTime, taskRepeatRule, taskRepeatState, startDate };
-    };
-
     async function __refreshReminderAfterTaskContextChanged(blockId, options = {}) {
         const id = String(blockId || '').trim();
         if (!id) return { ok: false, hasReminder: false, code: 'INVALID_ARGUMENT' };
         try { __invalidateReminderDockCache(); } catch (e) {}
         try { refreshReminderDockPanel(options?.forceRefresh !== false); } catch (e) {}
         try { updateReminderBadge(); } catch (e) {}
+        let reminder = null;
         try {
-            const resolved = await resolveReminderBlockAttrContext(id);
-            const reminderBlockId = String(resolved?.reminderBlockId || id).trim();
-            const attrs = reminderBlockId ? await getReminderAttrsForWrite(reminderBlockId) : null;
-            const reminderRaw = String(attrs?.['custom-tomato-reminder'] || '').trim();
-            const liveTaskContext = attrs ? await __getReminderTaskContext(reminderBlockId, attrs) : null;
-            if (attrs && reminderRaw) {
-                const stored = JSON.parse(reminderRaw);
-                const contextPatch = __buildFollowTaskReminderContextPatch(stored, liveTaskContext);
-                if (contextPatch) {
-                    const saved = await saveBlockReminder(reminderBlockId, {
-                        ...stored,
-                        ...contextPatch,
-                        updatedAt: new Date().toISOString(),
-                    }, {
-                        skipReminderScheduleSync: true,
-                        skipTaskAttrUpdatedEvent: true,
-                        skipWechatReconcile: true,
-                    });
-                    if (!saved) Logger.warn('跟随任务提醒未能更新任务日期快照:', reminderBlockId);
-                }
+            reminder = await __readReminderForDevice(id, { resolveTarget: true });
+            if (reminder) {
+                try { await __syncReminderDeviceSchedule(reminder.blockId || id, reminder, { resolveTarget: true }); } catch (e) {}
+                if (reminder.reminderDeleted) reminder = null;
+            } else if (__getReminderCurrentDeviceRegistrySchedule(id)) {
+                await __syncReminderDeviceSchedule(id, null, { resolveTarget: true });
             }
-        } catch (e) {
-            try { Logger.warn('刷新任务上下文中的提醒数据失败:', e?.message || String(e)); } catch (e2) {}
-        }
-
-        const reminder = await getBlockReminder(id);
-        if (reminder) {
-            try { await __syncReminderDeviceSchedule(reminder.blockId || id, reminder, { silent: true }); } catch (e) {}
-        }
+        } catch (e) {}
         try { scheduleWechatReminderReconcile(String(options?.reason || 'task-context-changed')); } catch (e) {}
         return {
             ok: true,
@@ -45915,8 +45767,7 @@ window.__setTomatoFloatState = function (payload) {
             reminder: reminder || null,
         };
     }
-    
-    // 手动触发检查（用于测试）
+
     async function manualCheckReminders() {
         Logger.info('手动触发提醒检查...');
         await flushReminderTransaction();
@@ -46234,14 +46085,18 @@ window.__setTomatoFloatState = function (payload) {
         };
     }
 
-    async function readReminderFromResolvedContext(resolvedReminder) {
+    async function readReminderFromResolvedContext(resolvedReminder, options = {}) {
         const resolved = resolvedReminder && typeof resolvedReminder === 'object' ? resolvedReminder : null;
         const reminderBlockId = String(resolved?.reminderBlockId || '').trim();
         const attrs = resolved?.attrs || {};
         const reminderAttr = attrs['custom-tomato-reminder'];
         if (!reminderBlockId || !reminderAttr) return null;
         const taskContext = await __getReminderTaskContext(reminderBlockId, attrs);
-        return __sanitizeReminderData(JSON.parse(reminderAttr), { blockId: reminderBlockId, ...taskContext });
+        const parsed = JSON.parse(reminderAttr);
+        if (!options.includeDeleted && (await __loadReminderDeleteIndex()).has(__reminderDeleteKey(reminderBlockId, parsed))) return null;
+        const reminder = __sanitizeReminderData(parsed, { blockId: reminderBlockId, ...taskContext });
+        if (options.includeDeleted) return reminder;
+        return await __readReminderOccurrenceProjection(reminder);
     }
 
     globalThis.__tomatoTimer = {
@@ -46466,11 +46321,36 @@ window.__setTomatoFloatState = function (payload) {
                 if (!currentAttrs) return null;
                 const taskContext = await __getReminderTaskContext(reminderBlockId, currentAttrs);
                 let currentReminder = null;
-                let scheduleRecordToRetain = null;
+                let legacySchedules = null;
+                const deletions = await __loadReminderDeleteIndex();
                 try {
                     const currentRaw = currentAttrs['custom-tomato-reminder'];
-                    if (currentRaw) currentReminder = __sanitizeReminderData(JSON.parse(currentRaw), { blockId: reminderBlockId, ...taskContext });
+                    if (currentRaw) {
+                        const parsed = JSON.parse(currentRaw);
+                        if (!deletions.has(__reminderDeleteKey(reminderBlockId, parsed))) {
+                            legacySchedules = parsed.notificationSchedules;
+                            currentReminder = __sanitizeReminderData(parsed, { blockId: reminderBlockId, ...taskContext });
+                        }
+                    }
                 } catch (e) {}
+                const mutation = options.occurrenceMutation;
+                const baseReminder = currentReminder;
+                if (mutation && __getReminderRepeatMode(mutation.reminder) === REMINDER_REPEAT_MODE_MANUAL
+                    && (!currentReminder || __getReminderOccurrenceRevision(mutation.reminder) !== __getReminderOccurrenceRevision(currentReminder))) return null;
+                if (currentReminder && __getReminderRepeatMode(currentReminder) === REMINDER_REPEAT_MODE_MANUAL) {
+                    const groups = await __loadReminderOccurrenceIndex();
+                    const { base, ops, order } = await __getReminderOccurrenceView(currentReminder, groups);
+                    currentReminder = __projectReminderOccurrences(base, ops);
+                    if (mutation && __getReminderRepeatMode(mutation.reminder) === REMINDER_REPEAT_MODE_MANUAL) {
+                        if (await __canJournalReminderOccurrences(reminderBlockId)) {
+                            const op = await __recordReminderOccurrence(currentReminder, mutation, groups, ops, order);
+                            if (!op) return null;
+                            const effective = __projectReminderOccurrences(base, [...ops, op]);
+                            return { attrs: { 'custom-tomato-reminder': JSON.stringify(effective) }, journalOnly: true };
+                        }
+                        if (ops.length || base !== baseReminder) return null;
+                    }
+                }
                 let reminderToSave = reminderData;
                 if (reminderData && typeof reminderData === 'object') {
                     reminderToSave = __sanitizeReminderData({
@@ -46488,47 +46368,33 @@ window.__setTomatoFloatState = function (payload) {
                     __advanceReminderCompletionCycle(reminderToSave, __getReminderCompletionDateKey(reminderToSave));
                     if (currentReminder && __getReminderScheduleSignature(currentReminder) !== __getReminderScheduleSignature(reminderToSave)) {
                         reminderToSave.scheduleUpdatedAt = new Date().toISOString();
-                    }
-                    const currentDeviceSchedule = __getReminderDeviceSchedule(reminderToSave);
-                    const registrySchedule = __getReminderCurrentDeviceRegistrySchedule(reminderBlockId);
-                    if (__hasValidReminderDeviceScheduleEntries(registrySchedule) && !__hasValidReminderDeviceScheduleEntries(currentDeviceSchedule)) {
-                        __setReminderDeviceSchedule(reminderToSave, {
-                            ...(currentDeviceSchedule && typeof currentDeviceSchedule === 'object' ? currentDeviceSchedule : {}),
-                            ...registrySchedule,
-                            entries: Array.isArray(registrySchedule.entries) ? registrySchedule.entries.slice() : [],
-                        });
-                    }
-                    if (currentReminder
-                        && __getReminderDevicePlanMutationSignature(currentReminder) !== __getReminderDevicePlanMutationSignature(reminderToSave)) {
-                        scheduleRecordToRetain = {
-                            reminder: currentReminder,
-                            sourcePlanKey: __getReminderDevicePlanMutationSignature(currentReminder),
-                        };
+                        reminderToSave.reminderScheduleRevision = Math.random().toString(36).slice(2);
+                    } else if (!mutation && baseReminder && currentReminder !== baseReminder) {
+                        // Same revision: keep the baseline and replay the journal once on read.
+                        for (const key of ['repeatState', 'completedOccurrences', 'excludedOccurrences']) reminderToSave[key] = baseReminder[key];
                     }
                 }
-                if (!options?.skipReminderScheduleSync && reminderToSave) {
-                    try { await __reconcileReminderDeviceSchedule(reminderToSave, { silent: true }); } catch (e) {}
+                // Existing snapshots remain readable during a mixed-version upgrade.
+                // New native IDs never enter the document.
+                const storedReminder = { ...reminderToSave };
+                delete storedReminder.taskScheduleFromHost;
+                if (!currentReminder) storedReminder.reminderGeneration = `${SYNC_DEVICE_ID}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+                else {
+                    if (currentReminder.reminderGeneration) storedReminder.reminderGeneration = currentReminder.reminderGeneration;
+                    else delete storedReminder.reminderGeneration;
+                    storedReminder.createdAt = currentReminder.createdAt;
                 }
-                const attrs = {
-                    'custom-tomato-reminder': JSON.stringify(reminderToSave),
-                    'bookmark': '⏰'
-                };
+                if (legacySchedules) storedReminder.notificationSchedules = legacySchedules;
+                else delete storedReminder.notificationSchedules;
+                const attrs = { 'custom-tomato-reminder': JSON.stringify(storedReminder), 'bookmark': '⏰' };
                 if (!await persistReminderAttrsAndVerify(resolvedReminder, attrs)) return null;
-                return { attrs, scheduleRecordToRetain };
+                return { attrs };
             });
             if (!saveResult) return false;
-            if (saveResult.scheduleRecordToRetain) {
-                try {
-                    await __retainReminderDeviceScheduleRecords(
-                        reminderBlockId,
-                        saveResult.scheduleRecordToRetain.reminder,
-                        'reminder-edited',
-                        { sourcePlanKey: saveResult.scheduleRecordToRetain.sourcePlanKey }
-                    );
-                } catch (e) {}
-            }
+            if (saveResult.journalOnly) __invalidateReminderDockCache();
+            try { await __syncReminderDeviceSchedule(reminderBlockId, null); } catch (e) {}
             if (!options?.skipTaskAttrUpdatedEvent) {
-                dispatchTomatoTaskAttrUpdated(attrContext, 'bookmark', '⏰', { databaseFlushed: true });
+                if (!saveResult.journalOnly) dispatchTomatoTaskAttrUpdated(attrContext, 'bookmark', '⏰', { databaseFlushed: true });
                 dispatchTomatoTaskAttrUpdated(
                     attrContext,
                     'custom-tomato-reminder',
@@ -46571,43 +46437,23 @@ window.__setTomatoFloatState = function (payload) {
             if (!resolvedReminder) return false;
             const attrContext = resolvedReminder.attrContext;
             const reminderId = String(resolvedReminder.reminderBlockId || requestedReminderId).trim();
-            const existingReminder = await readReminderFromResolvedContext(resolvedReminder);
+            const existingReminder = await readReminderFromResolvedContext(resolvedReminder, { includeDeleted: true });
             if (existingReminder) {
                 await __clearFollowTaskReminderDraft(reminderId, existingReminder);
             }
-            if (existingReminder) {
-                try {
-                    const schedule = __getReminderDeviceSchedule(existingReminder);
-                    if (schedule?.entries?.length) await __cancelReminderDeviceScheduleEntries(schedule.entries);
-                } catch (e) {}
-            }
-            // 删除提醒时，同时移除书签属性
-            const clearAttrs = {
-                'custom-tomato-reminder': '',
-                'bookmark': ''
-            };
-            const deleted = await withTomatoAttrWriteLock(reminderId, () => persistReminderAttrsAndVerify(resolvedReminder, clearAttrs));
-            if (deleted) {
-                if (existingReminder) {
-                    try {
-                        await __retainReminderDeviceScheduleRecords(reminderId, existingReminder, 'reminder-deleted', {
-                            sourcePlanKey: __getReminderDevicePlanMutationSignature(existingReminder),
-                        });
-                    } catch (e) {}
+            const clearAttrs = { 'custom-tomato-reminder': '', 'bookmark': '' };
+            const deleted = await withTomatoAttrWriteLock(reminderId, async () => {
+                const attrs = await getReminderAttrsForWrite(reminderId);
+                if (!attrs) return false;
+                const raw = attrs['custom-tomato-reminder'];
+                if (raw && await __canJournalReminderOccurrences(reminderId)) {
+                    if (!await __recordReminderDeletion(reminderId, JSON.parse(raw))) return false;
+                    __scheduleReminderSiyuanSync();
                 }
-                try { __setReminderDeviceRegistryEntry(reminderId, null); } catch (e) {}
-                // 🔧 修复：删除提醒时立即清理孤立的系统通知预约，避免到点仍弹窗
-                try {
-                    const registry = __getReminderDeviceScheduleRegistry();
-                    if (registry[reminderId]) {
-                        const schedule = registry[reminderId];
-                        if (schedule?.entries?.length) {
-                            await __cancelReminderDeviceScheduleEntries(schedule.entries);
-                        }
-                        delete registry[reminderId];
-                        __saveReminderDeviceScheduleRegistry(registry);
-                    }
-                } catch (e) {}
+                return await persistReminderAttrsAndVerify(resolvedReminder, clearAttrs);
+            });
+            if (deleted) {
+                try { await __syncReminderDeviceSchedule(reminderId, existingReminder, { clear: true }); } catch (e) {}
                 dispatchTomatoTaskAttrUpdated(attrContext, 'bookmark', '', { databaseFlushed: true });
                 dispatchTomatoTaskAttrUpdated(attrContext, 'custom-tomato-reminder', '', { databaseFlushed: true });
                 try {
@@ -46634,11 +46480,22 @@ window.__setTomatoFloatState = function (payload) {
     
     async function queryAllReminderBlocks(forceRefresh = false, options = {}) {
         const queryOptions = (options && typeof options === 'object') ? options : {};
+        const damagedRow = Symbol('damaged-reminder-row');
+        const parseRow = raw => {
+            let value;
+            try { value = JSON.parse(raw); } catch (error) { throw damagedRow; }
+            if (!value || typeof value !== 'object' || Array.isArray(value)) throw damagedRow;
+            return value;
+        };
         const throwOnError = queryOptions.throwOnError === true;
+        const requireSnapshot = throwOnError || queryOptions.requireSnapshot === true;
         const excludeCompletedTaskBlocks = queryOptions.excludeCompletedTaskBlocks === true;
         const queryLimit = Math.max(1, Math.min(20000, Number.parseInt(queryOptions.limit, 10) || 200));
         const scopeDocIds = Array.isArray(queryOptions.docIds) ? queryOptions.docIds.map(id => String(id || '').trim()).filter(Boolean) : null;
         if (scopeDocIds && !scopeDocIds.length) return [];
+        const blockId = String(queryOptions.blockId || '').trim();
+        const safeBlockId = blockId ? escapeSqlString(blockId) : '';
+        const blockScopeSql = blockId ? `AND (b.id = '${safeBlockId}' OR b.id = (SELECT parent_id FROM blocks WHERE id = '${safeBlockId}'))` : '';
         const documentScopeSql = scopeDocIds ? `AND b.root_id IN (${scopeDocIds.map(id => `'${id.replace(/'/g, "''")}'`).join(',')})` : '';
         const taskCompletionTimeAttrSql = __getTaskCompletionTimeAttrKeys()
             .map((key) => `(SELECT value FROM attributes WHERE block_id = b.id AND name = '${key.replace(/'/g, "''")}' LIMIT 1)`)
@@ -46651,7 +46508,9 @@ window.__setTomatoFloatState = function (payload) {
                     await new Promise(resolve => setTimeout(resolve, 500));
                 } catch (e) {}
             }
-            if (forceRefresh || queryOptions.flush === true) await flushReminderTransaction();
+            if ((forceRefresh || queryOptions.flush === true) && !await flushReminderTransaction() && requireSnapshot) {
+                throw new Error("Reminder transaction not ready");
+            }
 
             // 使用思源 SQL 查询 API 获取所有带有 custom-tomato-reminder 属性的块
             const sql = `
@@ -46672,18 +46531,22 @@ window.__setTomatoFloatState = function (payload) {
                 AND a.value != ''
                 AND b.type IN ('p', 'h', 'i', 'l', 'c')
                 ${documentScopeSql}
+                ${blockScopeSql}
                 ORDER BY b.updated DESC
                 LIMIT ${queryLimit + 1}
             `;
 
             const response = await postJSON('/api/query/sql', { stmt: sql });
 
-            if (response.ok && response.data?.code === 0) {
-                const blocks = response.data.data || [];
+            if (response.ok && response.data?.code === 0 && Array.isArray(response.data.data)) {
+                const blocks = response.data.data;
+                const deletions = blocks.length || queryOptions.refreshDeletions === true
+                    ? await __loadReminderDeleteIndex(queryOptions.refreshDeletions === true, queryOptions.historyCleanup) : new Set();
                 if (blocks.length > queryLimit) {
-                    if (throwOnError) throw new Error(__tt("timer.thereAreMoreThanTaskRemindersTheFullList", { queryLimit: queryLimit }));
+                    if (throwOnError || queryOptions.historyCleanup) throw new Error(__tt("timer.thereAreMoreThanTaskRemindersTheFullList", { queryLimit: queryLimit }));
                     blocks.length = queryLimit;
                 }
+                const occurrenceIndex = queryOptions.refreshDeletions === true ? await __loadReminderOccurrenceIndex(true) : undefined;
 
                 const reminders = [];
                 const seenReminderRows = new Set();
@@ -46700,8 +46563,19 @@ window.__setTomatoFloatState = function (payload) {
                                 continue;
                             }
                             if (target.kind === 'task') {
-                                const resolved = await resolveReminderBlockAttrContext(block.id);
-                                const reminder = await readReminderFromResolvedContext(resolved);
+                                const id = target.context?.attrHostId;
+                                const attrs = await getReminderAttrsForWrite(id);
+                                if (!attrs) throw new Error('Could not read canonical reminder attributes');
+                                const resolved = { reminderBlockId: id, attrs: {
+                                    ...attrs, 'custom-tomato-reminder': attrs['custom-tomato-reminder'] || block.reminder_data,
+                                } };
+                                parseRow(resolved.attrs['custom-tomato-reminder']);
+                                const reminder = await readReminderFromResolvedContext(resolved, { includeDeleted: true });
+                                if (reminder && deletions.has(__reminderDeleteKey(reminder.blockId, reminder))) {
+                                    if (!queryOptions.includeDeleted) continue;
+                                    reminder.enabled = false;
+                                    reminder.reminderDeleted = true;
+                                }
                                 if (!reminder) continue;
                                 const canonicalId = String(reminder.blockId || resolved?.reminderBlockId || '').trim();
                                 if (excludeCompletedTaskBlocks && canonicalId) {
@@ -46722,12 +46596,17 @@ window.__setTomatoFloatState = function (payload) {
                                 const legacyRowKey = `legacy:${String(block?.id || '').trim()}`;
                                 if (!legacyRowKey || seenReminderRows.has(legacyRowKey)) continue;
                                 seenReminderRows.add(legacyRowKey);
-                                reminders.push(reminder);
+                                reminders.push(await __readReminderOccurrenceProjection(reminder, occurrenceIndex, queryOptions.historyCleanup));
                                 continue;
                             }
                         }
                         if (excludeCompletedTaskBlocks && __isCompletedReminderTaskBlockRow(block)) continue;
-                        const reminderData = JSON.parse(block.reminder_data);
+                        const reminderData = parseRow(block.reminder_data);
+                        if (deletions.has(__reminderDeleteKey(block.id, reminderData))) {
+                            if (!queryOptions.includeDeleted) continue;
+                            reminderData.enabled = false;
+                            reminderData.reminderDeleted = true;
+                        }
                         const reminder = __sanitizeReminderData(reminderData, {
                             blockId: block.id,
                             blockContent: block.content,
@@ -46743,24 +46622,69 @@ window.__setTomatoFloatState = function (payload) {
                         const directRowKey = `direct:${String(block?.id || reminderId).trim()}`;
                         if (!reminderId || seenReminderRows.has(directRowKey)) continue;
                         seenReminderRows.add(directRowKey);
-                        reminders.push(reminder);
+                        reminders.push(await __readReminderOccurrenceProjection(reminder, occurrenceIndex, queryOptions.historyCleanup));
                     } catch (e) {
-                        Logger.warn('解析提醒数据失败:', e);
-                        if (throwOnError) throw new Error(__tt("timer.damagedTaskReminderData", { value1: String(block?.id || 'unknown') }));
+                        if (e !== damagedRow) {
+                            if (requireSnapshot) throw e;
+                            Logger.warn('Could not read reminder row', block?.id, e);
+                            continue;
+                        }
+                        if (queryOptions.skipDamagedRows === true && !throwOnError) continue;
+                        const message = __tt("timer.damagedTaskReminderData", { value1: String(block?.id || 'unknown') });
+                        Logger.warn(message);
+                        if (requireSnapshot) throw new Error(message);
                     }
                 }
                 return reminders;
             } else {
                 Logger.warn('SQL查询返回错误:', response.data?.msg);
-                if (throwOnError) throw new Error(response.data?.msg || __tt("timer.taskReminderQueryFailed"));
+                if (requireSnapshot) throw new Error(response.data?.msg || __tt("timer.taskReminderQueryFailed"));
             }
         } catch (e) {
             Logger.error('查询提醒块失败:', e);
-            if (throwOnError) throw e;
+                        if (requireSnapshot) throw e;
         }
         return [];
     }
     
+    async function __readReminderForDevice(blockId, options = {}) {
+        const requested = String(blockId || '').trim();
+        const target = options.resolveTarget ? await resolveTomatoTaskTarget(requested) : null;
+        const id = target?.context?.attrHostId || requested;
+        if (!id) return null;
+
+        // For task-owned reminders, the SQL reminder snapshot can lag behind a
+        // synced recurring transition. Read the canonical task/reminder attrs
+        // directly before reconciling this device's native appointment.
+        const attrs = await getReminderAttrsForWrite(id);
+        const raw = String(attrs?.['custom-tomato-reminder'] || '').trim();
+        if (!raw && options.resolveTarget) {
+            const deletionKey = __getReminderCurrentDeviceRegistrySchedule(id)?.deletionKey;
+            if (deletionKey && (await __loadReminderDeleteIndex()).has(deletionKey)) return null;
+        }
+        if (!attrs) throw new Error('Reminder attributes are not confirmed');
+        if (raw) {
+            let parsed;
+            try { parsed = JSON.parse(raw); }
+            catch (error) { throw new Error('Reminder attributes could not be parsed'); }
+            const taskContext = await __getReminderTaskContext(id, attrs);
+            const reminder = __sanitizeReminderData(parsed, { blockId: id, ...taskContext });
+            const deletions = await __loadReminderDeleteIndex(options.refreshDeletions === true);
+            if (deletions.has(__reminderDeleteKey(id, parsed))) {
+                return { ...reminder, enabled: false, reminderDeleted: true };
+            }
+            return await __readReminderOccurrenceProjection(reminder);
+        }
+
+        // Legacy list reminders can be mirrored in SQL without living on the
+        // resolved task item. Keep that compatibility path only for non-task
+        // targets; a confirmed empty canonical task attribute means deleted.
+        if (target?.kind === 'task') return null;
+        const reminders = await queryAllReminderBlocks(false, { includeDeleted: true, throwOnError: true, blockId: id });
+        const reminder = reminders.find(item => item.blockId === id) || reminders[0];
+        return reminder || null;
+    }
+
     const __getReminderDockMeta = () => {
         try {
             if (!globalThis.__dockTomatoReminderDockMeta || typeof globalThis.__dockTomatoReminderDockMeta !== 'object') {
@@ -48398,9 +48322,9 @@ window.__setTomatoFloatState = function (payload) {
             const at = entry?.at;
             if (!(at instanceof Date) || isNaN(at.getTime())) return '';
             if (entry.kind === 'expired') {
+                const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
                 const dateKey = formatDateKey(at);
                 if (dateKey === formatDateKey(now)) return __tt("common.today");
-                const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
                 return dateKey === formatDateKey(yesterday) ? __tt("timer.yesterday2") : formatShortDate(dateKey);
             }
             if (entry.groupKey === 'week') return [__tt("timer.sunday"), __tt("timer.monday"), __tt("timer.tuesday"), __tt("timer.wednesday"), __tt("timer.thursday"), __tt("timer.friday"), __tt("timer.saturday")][at.getDay()];
@@ -48420,28 +48344,6 @@ window.__setTomatoFloatState = function (payload) {
             if (icon) badge.appendChild(icon);
             badge.appendChild(text);
             return badge;
-        };
-
-        const getRepeatLabel = (reminder) => {
-            const followsTask = __getReminderRepeatMode(reminder) === REMINDER_REPEAT_MODE_FOLLOW_TASK;
-            const followRule = __parseReminderTaskRepeatRule(reminder?.taskRepeatRule);
-            if (followsTask && followRule?.enabled && followRule.type !== 'none') {
-                if (followRule.type === 'fsrs') return __tt("timer.fsrsSpacedRepetition");
-                return __getReminderIntervalLabel({
-                    ...reminder,
-                    trigger: followRule.trigger,
-                    interval: followRule.type,
-                    every: followRule.every,
-                    weekdays: followRule.weekdays,
-                    monthlyMode: followRule.monthlyMode,
-                    monthDays: followRule.monthDays,
-                    monthWeek: followRule.monthWeek,
-                    calendarMode: followRule.calendarMode,
-                });
-            }
-            return __normalizeReminderInterval(reminder?.interval || 'once') === 'once'
-                ? ''
-                : __getReminderIntervalLabel(reminder);
         };
 
         const createUnfinishedItem = () => {
@@ -48501,7 +48403,7 @@ window.__setTomatoFloatState = function (payload) {
             const refs = item.__dock;
             const followsTask = __getReminderRepeatMode(reminder) === REMINDER_REPEAT_MODE_FOLLOW_TASK;
             const followRule = __parseReminderTaskRepeatRule(reminder?.taskRepeatRule);
-            const repeatLabel = getRepeatLabel(reminder);
+            const repeatLabel = __getReminderRepeatLabel(reminder);
             item.classList.toggle('is-overdue', entry.kind === 'expired');
             refs.timeMain.textContent = timeKey;
             refs.timeSub.textContent = getTimeSubLabel(entry);
@@ -48510,7 +48412,7 @@ window.__setTomatoFloatState = function (payload) {
             if (repeatLabel) refs.meta.appendChild(createBadge(repeatLabel, 'repeat'));
             if (followsTask) refs.meta.appendChild(createBadge(__tt("timer.followTask2"), 'follow'));
 
-            const deviceSchedules = __getReminderAllDeviceScheduleEntries(reminder);
+            const deviceSchedules = __getReminderDisplayedDeviceSchedules(reminder);
             if (deviceSchedules.length > 0) refs.meta.appendChild(refs.mobileBtn);
 
             const afterMs = (at instanceof Date && !isNaN(at.getTime())) ? at.getTime() + 60000 : nowRef.getTime() + 60000;
@@ -49044,7 +48946,7 @@ window.__setTomatoFloatState = function (payload) {
 
         const renderDetails = async () => {
             const latest = await getBlockReminder(blockId);
-            const schedules = __getReminderAllDeviceScheduleEntries(latest || reminderData);
+            const schedules = __getReminderDisplayedDeviceSchedules(latest || reminderData);
             if (schedules.length === 0) {
                 body.textContent = __tt("timer.noScheduledReminders");
                 return;
@@ -49071,8 +48973,7 @@ window.__setTomatoFloatState = function (payload) {
         refreshBtn.onclick = async () => {
             setBusy(true);
             try {
-                const latest = await getBlockReminder(blockId);
-                const ok = await __syncReminderDeviceSchedule(blockId, latest || reminderData, { silent: true });
+                const ok = await __syncReminderDeviceSchedule(blockId, null, { resolveTarget: true, refreshDeletions: true });
                 await renderDetails();
                 try { __invalidateReminderDockCache(); } catch (e) {}
                 try { refreshReminderDockPanel(); } catch (e) {}
@@ -49088,7 +48989,7 @@ window.__setTomatoFloatState = function (payload) {
             setBusy(true);
             try {
                 const latest = await getBlockReminder(blockId);
-                const ok = await __clearReminderDeviceSchedule(blockId, latest || reminderData, { silent: true });
+                const ok = await __syncReminderDeviceSchedule(blockId, latest || reminderData, { clear: true });
                 await renderDetails();
                 try { __invalidateReminderDockCache(); } catch (e) {}
                 try { refreshReminderDockPanel(); } catch (e) {}
@@ -49200,8 +49101,7 @@ window.__setTomatoFloatState = function (payload) {
             await saveReminderSettings();
             if (shouldPreferDeviceNotificationBackend()) {
                 try {
-                    const reminders = await queryAllReminderBlocks(false);
-                    await __syncReminderDeviceSchedulesFromList(reminders);
+                    await __syncAllReminderDeviceSchedules();
                 } catch (e) {}
             }
             showMiniToast(__tt("timer.settingsSaved"));

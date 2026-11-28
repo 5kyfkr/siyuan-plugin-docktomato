@@ -107,6 +107,68 @@ const html = '<html><head><style>:root{--b3-theme-primary:#3574bd;--b3-theme-bac
                 if (locale === 'en') assert.doesNotMatch(await page.locator('#tomato-reminder-dialog').innerText(), /\p{Script=Han}/u);
                 await page.screenshot({ path: path.join(root, `output/playwright/i18n-${locale}-reminder-editor.png`) });
             }
+            await page.evaluate(() => {
+                document.body.innerHTML = '';
+                globalThis['siyuan-plugin-task-horizon'] = { reminderBridge: {
+                    previewFollowDateChange: async ({ taskDraft, completionTime, nextDates }) => {
+                        if (nextDates || taskDraft.repeatRule.weekdays.join(',') !== '1,3,5') throw new Error('Expected scope validation without next dates');
+                        return { baseline: `preview:${completionTime}` };
+                    },
+                } };
+                globalThis.postponeResult = __tomatoI18nTest.showReminderDialog('', 'Example task', {
+                    enabled: true, interval: 'weekly', times: ['09:00'], repeatMode: 'followTaskRepeat',
+                }, { taskStartDate: '2026-11-28', taskCompletionTime: '2026-11-30',
+                    taskRepeatRule: { enabled: true, type: 'weekly', trigger: 'due', weekdays: [1, 3, 5] } }, { draft: true, taskOwned: true });
+            });
+            const translations = JSON.parse(read('i18n/' + locale + '.json'));
+            const editor = page.locator('#tomato-reminder-dialog');
+            const dueDate = editor.locator('input[type="date"]').first();
+            const popup = page.getByRole('dialog', { name: translations['timer.followDateScope'] });
+            await dueDate.dispatchEvent('change');
+            assert.equal(await popup.count(), 0, 'an unchanged due date does not prompt');
+            await dueDate.fill('2026-12-17');
+            await popup.waitFor();
+            const previewText = await popup.locator('.tomy-mobile-confirm-message').innerText();
+            assert.equal(previewText, translations['timer.followDatePostponedDueDate'].replace('{date}', '2026-12-17'));
+            assert.deepEqual(await popup.getByRole('button').allTextContents(), [
+                translations['timer.followDateScopeCurrent'],
+                translations['timer.followDateScopeFuture'],
+                translations['common.cancel'],
+            ]);
+            const bounds = await popup.boundingBox();
+            assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width, 'postponement popup fits the viewport');
+            await popup.screenshot({ path: path.join(root, `output/playwright/i18n-${locale}-${width}-postpone.png`), animations: 'disabled' });
+            await popup.getByRole('button', { name: translations['common.cancel'] }).click();
+            await popup.waitFor({ state: 'hidden' });
+            assert.equal(await dueDate.inputValue(), '2026-11-30', 'cancel restores the previous due date');
+            await dueDate.fill('2026-12-02');
+            await popup.waitFor();
+            assert.equal(await popup.locator('.tomy-mobile-confirm-message').innerText(), translations['timer.followDatePostponedDueDate'].replace('{date}', '2026-12-02'));
+            const scope = width === 320 ? 'one' : 'future';
+            const scopeLabel = scope === 'one' ? 'timer.followDateScopeCurrent' : 'timer.followDateScopeFuture';
+            await popup.getByRole('button', { name: translations[scopeLabel], exact: true }).click();
+            await popup.waitFor({ state: 'hidden' });
+            assert.equal(await dueDate.inputValue(), '2026-12-02', 'the selected due date stays in the draft');
+            await dueDate.fill('2026-12-03');
+            await popup.getByRole('button', { name: translations['common.cancel'] }).click();
+            await popup.waitFor({ state: 'hidden' });
+            assert.equal(await dueDate.inputValue(), '2026-12-02', 'cancel keeps the last confirmed date and scope');
+            await editor.getByRole('button', { name: translations['timer.saveChanges'], exact: true }).click();
+            const result = await page.evaluate(() => globalThis.postponeResult);
+            assert.equal(result.draft.completionTime, '2026-12-02');
+            assert.equal(result.draft.repeatScope, scope);
+            assert.equal(result.draft.repeatDateBaseline, scope === 'future' ? 'preview:2026-12-02' : '');
+            assert.equal(result.draft.taskStartDate, '2026-11-28');
+            assert.notEqual(result.draft.shiftStartDate, true, 'neither option requests a start-date shift');
+            await page.evaluate(() => {
+                document.body.innerHTML = '';
+                __tomatoI18nTest.showReminderDialog('', 'Independent reminder', {
+                    enabled: true, interval: 'daily', startDate: '2026-11-30', times: ['09:00'], repeatMode: 'manual',
+                }, null, { draft: true });
+            });
+            const independentDate = page.locator('#tomato-reminder-dialog input[type="date"]').first();
+            await independentDate.fill('2026-12-04');
+            assert.equal(await popup.count(), 0, 'independent reminders do not show task postponement scope');
             await page.close();
         }
         assert.deepEqual(missing, [], 'No missing messages');

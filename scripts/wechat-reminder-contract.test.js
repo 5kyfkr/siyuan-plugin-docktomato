@@ -77,9 +77,8 @@ function run() {
     const deviceSyncStart = source.indexOf('async function __syncReminderDeviceScheduleOnce');
     const deviceSyncEnd = source.indexOf('\n    async function __syncReminderDeviceSchedule(', deviceSyncStart);
     const deviceSyncBlock = source.slice(deviceSyncStart, deviceSyncEnd);
-    assert.match(deviceSyncBlock, /skipWechatReconcile:\s*true/, 'device-only schedule metadata must not trigger WeChat reconciliation');
-    assert.match(deviceSyncBlock, /skipReminderUpdatedEvent:\s*true/, 'device-only schedule metadata must not dirty ICS publication');
-    assert.match(deviceSyncBlock, /skipTaskAttrUpdatedEvent:\s*true/, 'device-only schedule metadata must not re-enter the business reminder listener');
+    assert.doesNotMatch(deviceSyncBlock, /saveBlockReminder|scheduleWechatReminderReconcile|dispatchEvent|dispatchTomatoTaskAttrUpdated/,
+        'device-only reconciliation must not write or publish reminder changes');
 }
 
 run();

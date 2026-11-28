@@ -7,7 +7,7 @@ const vm = require('./i18n-vm-fixture');
 
 const source = fs.readFileSync(path.resolve(__dirname, '..', 'tomato.js'), 'utf8');
 const normalizeStart = source.indexOf('const __normalizeReminderScheduleRecordLedger =');
-const normalizeEnd = source.indexOf('const __getReminderScheduleRecordEntrySignature =', normalizeStart);
+const normalizeEnd = source.indexOf('let __legacyReminderScheduleReconcileFlight', normalizeStart);
 assert.ok(normalizeStart >= 0 && normalizeEnd > normalizeStart, 'reminder schedule record normalization must remain extractable');
 
 const nowMs = Date.parse('2026-07-30T00:00:00Z');
@@ -56,10 +56,8 @@ assert.deepEqual(
 );
 assert.equal(ledger.records[1].notificationSchedules.mobile.status, 'canceled', 'canceled metadata must remain until retention expires');
 
-assert.match(source, /__retainReminderDeviceScheduleRecords\([\s\S]*?reminderBlockId,[\s\S]*?scheduleRecordToRetain\.reminder,[\s\S]*?'reminder-edited'/, 'reminder edits must retain the previous appointment record');
-assert.ok(source.includes("__retainReminderDeviceScheduleRecords(reminderId, existingReminder, 'reminder-deleted'"), 'reminder deletion must retain the previous appointment record');
-assert.match(source, /__syncAllReminderDeviceSchedules[\s\S]*?__reconcileReminderScheduleRecordLedger\(\)/, 'full device sync must consume retained cancellation records');
-assert.match(source, /__syncReminderDeviceSchedulesFromList[\s\S]*?__reconcileReminderScheduleRecordLedger\(\)/, 'list device sync must consume retained cancellation records');
-assert.match(source, /record\.notificationSchedules\[SYNC_DEVICE_ID\][\s\S]*?status:\s*'canceled'/, 'mobile cancellation must be acknowledged without deleting the record');
-
-console.log('reminder schedule record retention tests passed');
+const compatibility = source.slice(normalizeEnd, source.indexOf('const __listReminderOccurrencesForSubscription', normalizeEnd));
+assert.match(compatibility, /record\.notificationSchedules\?\.\[SYNC_DEVICE_ID\]/);
+assert.doesNotMatch(compatibility, /__tomatoPutFileText|__tomatoRemoveFile|saveBlockReminder/,
+    'the shared legacy ledger is read-only during compatibility');
+console.log('legacy reminder schedule retention and compatibility tests passed');

@@ -6,6 +6,19 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
+## 2.4.6 Release notes
+
+- **New postponement options for recurring tasks**
+  - With Task Horizon 3.5.9, change a recurring task’s due date in a **Follow task** reminder and choose **This occurrence only** or **This and future occurrences**.
+- Improved the reminder editor to show options for the selected repeat mode and warn when there is no upcoming reminder.
+- Improved reminder refresh to use current task dates and reduce stale or duplicate mobile notifications.
+- Improved cross-device syncing of standalone reminder completions, undos, skips, and deletions in unencrypted notebooks. Old reminder activity records are cleaned up annually.
+- Fixed lunar reminder scheduling in short and leap months, and daily reminder dates across daylight saving time changes.
+- Fixed submenu arrow alignment in the document tree context menu.
+
+<details>
+<summary>Previous updates (click to expand)</summary>
+
 ## 2.4.5 Release notes
 
 - **Improved: Timer reminder saving**
@@ -15,9 +28,6 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 ## 2.4.4 Release notes
 
 - Improved: Task search now filters out completed tasks and shows up to 10 unfinished matches.
-
-<details>
-<summary>Previous updates (click to expand)</summary>
 
 ## 2.4.3 Release notes
 

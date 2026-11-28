@@ -36,7 +36,7 @@ const queryStart = tomatoSource.indexOf('    async function queryAllReminderBloc
 const queryEnd = tomatoSource.indexOf('    const __getReminderDockMeta', queryStart);
 assert.ok(queryStart >= 0 && queryEnd > queryStart, 'reminder query must remain extractable');
 const queryBlock = tomatoSource.slice(queryStart, queryEnd);
-assert.match(queryBlock, /if \(forceRefresh \|\| queryOptions\.flush === true\) await flushReminderTransaction\(\);/,
+assert.match(queryBlock, /if \(\(forceRefresh \|\| queryOptions\.flush === true\) && !await flushReminderTransaction\(\)/,
     'only explicit or force-refresh reads may flush SQLite');
 assert.doesNotMatch(queryBlock, /try \{ await postJSON\('\/api\/sqlite\/flushTransaction'/,
     'ordinary reminder reads must not flush SQLite unconditionally');

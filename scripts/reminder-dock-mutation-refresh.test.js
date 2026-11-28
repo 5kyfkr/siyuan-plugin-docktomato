@@ -55,6 +55,9 @@ test('completion and undo paint committed check-ins even while SQL still has the
         Logger: { warn() {}, error() {} },
         isSyncEnabled: () => true,
         SyncManager: { triggerSiyuanSync: () => { calls.push('cloud-sync'); } },
+        __loadReminderDeleteIndex: async () => new Set(),
+        __reminderDeleteKey: id => id,
+        __readReminderOccurrenceProjection: async reminder => reminder,
         __sanitizeReminderData: (data, meta) => ({
             ...data, blockId: meta.blockId,
             taskRepeatState: JSON.parse(meta.taskRepeatState),
@@ -144,7 +147,7 @@ test('task changes request a repaint before reading and syncing device notificat
     const read = deferred(), notifications = deferred();
     const calls = [];
     const context = vm.createContext({
-        getBlockReminder: () => { calls.push('read'); return read.promise; },
+        __readReminderForDevice: () => { calls.push('read'); return read.promise; },
         __syncReminderDeviceSchedule: () => { calls.push('notifications'); return notifications.promise; },
         resolveReminderBlockAttrContext: async () => null,
         __normalizeReminderDateKey: value => String(value || ''),
@@ -153,7 +156,7 @@ test('task changes request a repaint before reading and syncing device notificat
         updateReminderBadge: () => calls.push('badge'),
         scheduleWechatReminderReconcile: () => calls.push('wechat'),
     });
-    vm.runInContext(between('    async function __refreshReminderAfterTaskContextChanged(', '    // 手动触发检查') +
+    vm.runInContext(between('    async function __refreshReminderAfterTaskContextChanged(', '    async function manualCheckReminders') +
         '\nthis.refresh = __refreshReminderAfterTaskContextChanged;', context);
     const refresh = context.refresh('habit', { reason: 'task-checkin' });
     assert.deepEqual(calls.slice(0, 2), ['invalidate', 'paint']);
