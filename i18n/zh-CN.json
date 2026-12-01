@@ -231,6 +231,7 @@
   "timer.donewarnings": "完成提醒：{textContent}",
   "timer.theReminderOccurrenceIsMissingAndCannotBeCompleted": "缺少提醒发生信息，无法完成",
   "timer.couldNotMarkComplete": "标记失败",
+  "timer.sameDayReminderCompletionRecorded": "今天已记录该时段的完成",
   "timer.markedComplete": "已标记完成",
   "timer.inTotal": "...共 {length} 个",
   "timer.howToUse": "💡 使用说明",

@@ -28,8 +28,8 @@ assert.match(block, /occurrenceDate\.textContent = entry\.dateKey === formatDate
 assert.match(block, /\? ['"]今天['"] : entry\.dateKey;/, 'today must use the localized label while other dates remain concrete');
 assert.match(block, /__setReminderDockIcon\(notificationIcon, 'alarm'\)/, 'the notification header must reuse the Dock alarm icon language');
 assert.match(block, /completeBtn\.onclick = async \(event\) => \{[\s\S]*?event\.stopPropagation\(\)[\s\S]*?stopAutoClose\(\)/, 'completion must not bubble into notification dismissal and must stop the timer');
-assert.match(block, /__markReminderOccurrenceCompleted\(entry\.blockId, entry\.dateKey, entry\.timeKey,[\s\S]*?docktomato-expired-notification/, 'completion must preserve and submit the exact reminder occurrence identity');
-assert.match(block, /if \(!ok\) \{[\s\S]*?completeBtn\.disabled = false[\s\S]*?showMiniToast\('标记失败'\)[\s\S]*?return;/, 'a failed completion must restore the button without closing the notification');
+assert.match(block, /__completeReminderOccurrenceFromUi\(entry\.blockId, entry\.dateKey, entry\.timeKey,[\s\S]*?docktomato-expired-notification/, 'completion must preserve and submit the exact reminder occurrence identity');
+assert.match(block, /if \(!ok\) \{[\s\S]*?completeBtn\.disabled = false[\s\S]*?removeAttribute\('aria-busy'\)[\s\S]*?return;/, 'a failed completion must restore the button without closing the notification');
 assert.match(block, /pendingEntries = pendingEntries\.filter\(item => item !== entry\)[\s\S]*?pendingEntries\.length === 0[\s\S]*?dismissNotification\(\)[\s\S]*?renderItems\(\)/, 'a successful completion must remove only its item and keep rendering remaining reminders');
 
 class FakeElement {
@@ -117,6 +117,7 @@ class FakeElement {
     const completionCalls = [];
     const toasts = [];
     let shouldComplete = false;
+    let duplicateCompletion = false;
     const context = vm.createContext({
         Date,
         document,
@@ -133,10 +134,15 @@ class FakeElement {
         __getReminderScheduleSignature: () => 'captured-schedule',
         __markReminderOccurrenceCompleted: async (...args) => {
             completionCalls.push(args);
+            if (duplicateCompletion) args[3].onDuplicateCompletion();
             return shouldComplete;
         },
     });
-    vm.runInContext(`${block}\nthis.showExpired = showExpiredRemindersNotification;`, context);
+    const completeUiStart = source.indexOf('    async function __completeReminderOccurrenceFromUi(');
+    const completeUiEnd = source.indexOf('    const __deleteReminderOccurrence =', completeUiStart);
+    assert.ok(completeUiStart >= 0 && completeUiEnd > completeUiStart);
+    const completeUi = source.slice(completeUiStart, completeUiEnd);
+    vm.runInContext(`${completeUi}\n${block}\nthis.showExpired = showExpiredRemindersNotification;`, context);
 
     const now = new Date();
     const todayAt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 5);
@@ -171,8 +177,10 @@ class FakeElement {
     assert.deepEqual(completionCalls[1].slice(0, 3), ['task-a', todayKey, '09:05']);
     assert.ok(body.querySelector('.tomy-expired-notification'), 'the notification must stay open while reminders remain');
 
+    duplicateCompletion = true;
     const remainingButton = list.querySelector('.tomy-expired-complete');
     await remainingButton.onclick({ stopPropagation() {} });
+    assert.equal(toasts.at(-1), '今天已记录该时段的完成');
     assert.equal(body.querySelector('.tomy-expired-notification'), null, 'the notification must close after the final completion');
 
     console.log('reminder popup click-dismiss tests passed');

@@ -71,7 +71,7 @@ const harness = (initial = base) => {
     return { context, api: context.api, get record() { return stored; }, get saves() { return saves; }, set failSave(value) { failSave = value; }, set sync(value) { sync = value; }, sanitize: context.sanitize };
 };
 
-function journalDevice(files, initial = base, { encrypted = false } = {}) {
+function journalDevice(files, initial = base, { encrypted = false, followUps = {} } = {}) {
     let raw = clone(initial);
     let attrWrites = 0;
     let scans = 0;
@@ -101,6 +101,8 @@ function journalDevice(files, initial = base, { encrypted = false } = {}) {
             ? { notebooks: [{ id: 'notebook', encrypted }] }
             : url === '/api/query/sql' ? [{ id: base.blockId, type: 'p', reminder_data: JSON.stringify(raw) }] : null } }),
         dispatchTomatoTaskAttrUpdated() {}, __scheduleReminderSiyuanSync() {}, __invalidateReminderDockCache() {},
+        AbortSignal,
+        ...followUps,
     });
     for (const [first, last] of [
         ['const REMINDER_HISTORY_CLEANUP_FILE =', 'const __getReminderNotificationTitle ='],
@@ -112,6 +114,7 @@ function journalDevice(files, initial = base, { encrypted = false } = {}) {
     return {
         ...ctx.api, raw: () => clone(raw), replace: value => { raw = clone(value); }, writes: () => attrWrites,
         scans: () => scans, cleanup: () => ctx.__cleanupReminderHistory(),
+        refreshIndex: () => ctx.__loadReminderOccurrenceIndex(true),
         fail: () => { failWrite = true; },
         allowWrites: () => { failWrite = false; },
         read: () => ctx.getBlockReminder(base.blockId),
@@ -151,6 +154,19 @@ async function run() {
     assert.equal(test.record.repeatState.occurrenceCount, 2, 'early same-date retry must not complete a second cycle');
     assert.equal(test.api.current(test.record), '2026-09-14');
     assert.equal(dateKey(test.api.next(test.record, new ClockDate('2026-09-13'))), '2026-09-14', 'previous cycle completion must not suppress the new same-date cycle');
+    const sameDaySaves = test.saves;
+    let duplicate = false;
+    assert.equal(await test.api.mark(base.blockId, '2026-09-14', '09:00', {
+        occurrenceNumber: 2, onDuplicateCompletion: () => { duplicate = true; },
+    }), true);
+    assert.equal(duplicate, true, 'a new cycle with the same scheduled time and completion day is already recorded');
+    assert.equal(test.saves, sameDaySaves, 'a same-day duplicate must not save another completion');
+    assert.equal(test.record.repeatState.occurrenceCount, 2, 'a same-day duplicate must not consume a cycle');
+    clock = new ClockDate('2026-09-14T12:00:00').getTime();
+    assert.equal(await test.api.mark(base.blockId, '2026-09-14', '09:00', { occurrenceNumber: 2 }), true);
+    assert.equal(test.record.repeatState.lastInstanceDue, '2026-09-15');
+    assert.equal(test.record.completedOccurrences.length, 2, 'a later day can complete the pending cycle');
+    clock = new ClockDate('2026-09-13T12:00:00').getTime();
     test = harness({ ...base, times: ['09:00'], maxOccurrences: 200, repeatState: { occurrenceCount: 200 } });
     assert.equal(await test.api.mark(base.blockId, base.startDate, '09:00', { occurrenceNumber: 200 }), true);
     assert.equal(test.record.repeatState.occurrenceCount, 201);
@@ -198,6 +214,7 @@ async function run() {
     assert.equal(test.record.repeatState.occurrenceCount, 2, 'an earlier cycle exclusion must not satisfy the new cycle');
     assert.equal(await test.api.mark(base.blockId, '2026-09-14', '18:00', { occurrenceNumber: 2 }), true);
     assert.equal(test.record.repeatState.occurrenceCount, 3);
+    clock = new ClockDate('2026-09-14T12:00:00').getTime();
     assert.equal(await test.api.mark(base.blockId, '2026-09-14', '09:00', { occurrenceNumber: 3 }), true);
     const beforeUndo = clone(test.record);
     assert.equal(await test.api.undo(base.blockId, '2026-09-14', '18:00', { occurrenceNumber: 2 }), false, 'must not rewind a cycle once its successor has completion records');
@@ -218,6 +235,18 @@ async function run() {
 
 async function runJournalTests() {
     clock = new ClockDate('2026-09-11T12:00:00').getTime();
+    const earlyFiles = new Map();
+    const early = { ...base, interval: 'daily', every: 2, startDate: '2026-09-12', times: ['09:00'] };
+    const earlyDevice = journalDevice(earlyFiles, early);
+    assert.equal(await earlyDevice.mark(early.blockId, '2026-09-12', '09:00', { occurrenceNumber: 1 }), true);
+    assert.equal(await earlyDevice.mark(early.blockId, '2026-09-13', '09:00', { occurrenceNumber: 2 }), true);
+    const earlyReloaded = journalDevice(earlyFiles, early);
+    assert.equal(await earlyReloaded.mark(early.blockId, '2026-09-13', '09:00', { occurrenceNumber: 3 }), true);
+    assert.equal(earlyFiles.size, 2, 'a same-day duplicate must not write another journal entry after reloading');
+    assert.equal((await earlyReloaded.read()).repeatState.occurrenceCount, 3);
+    assert.equal(await earlyReloaded.undo(early.blockId, '2026-09-13', '09:00', { occurrenceNumber: 2 }), true);
+    assert.equal(await earlyReloaded.mark(early.blockId, '2026-09-13', '09:00', { occurrenceNumber: 2 }), true);
+    assert.equal((await earlyReloaded.read()).completedOccurrences.length, 2, 'a completion can be recorded again after undo');
     const firstFiles = new Map(), secondFiles = new Map();
     const first = journalDevice(firstFiles), second = journalDevice(secondFiles);
     const { blockId: id, startDate: day } = base;
@@ -306,6 +335,64 @@ async function runJournalTests() {
     assert.equal(latestShow.writes(), 0, 'retention does not edit the note');
     assert.equal(await latestShow.mark(id, '2026-10-11', '09:00'), true, 'new operations remain usable after retention');
     assert.equal((await journalDevice(secondFiles).read()).completedOccurrences.length, 1);
+    for (const followUp of ['__syncReminderDeviceSchedule', 'updateReminderBadge', '__cancelReminderOccurrenceNotifications']) {
+        const files = new Map();
+        const pending = new Promise(() => {});
+        let calls = 0;
+        const device = journalDevice(files, once, { followUps: { [followUp]: () => { calls++; return pending; } } });
+        const marked = await Promise.race([
+            device.mark(once.blockId, once.startDate, '09:00'),
+            new Promise(resolve => setImmediate(() => resolve('pending'))),
+        ]);
+        assert.equal(marked, true, `a committed completion must return while ${followUp} is pending`);
+        assert.ok(calls > 0, `${followUp} must still run`);
+        assert.equal((await journalDevice(files, once).list())[0].completedOccurrences.length, 1);
+    }
+    const concurrentFiles = new Map();
+    let concurrentDevice, refresh, finishRefresh;
+    let holdScan = false;
+    const concurrentRefresh = new Promise(resolve => { finishRefresh = resolve; });
+    concurrentDevice = journalDevice(concurrentFiles, once, { followUps: {
+        __tomatoReadDir: async dir => holdScan ? concurrentRefresh
+            : [...concurrentFiles.keys()].map(path => ({ name: path.slice(dir.length + 1) })),
+        __tomatoPutFileText: async (path, text) => {
+            holdScan = true;
+            refresh = concurrentDevice.refreshIndex();
+            holdScan = false;
+            concurrentFiles.set(path, text);
+            return true;
+        },
+    } });
+    const completedDuringRefresh = concurrentDevice.mark(once.blockId, once.startDate, '09:00');
+    const result = await Promise.race([completedDuringRefresh, new Promise(resolve => setImmediate(() => resolve('pending')))]);
+    finishRefresh([]);
+    await refresh;
+    await completedDuringRefresh;
+    assert.equal(result, true, 'an in-progress directory scan must not hold up a saved completion');
+    assert.equal((await concurrentDevice.read()).completedOccurrences.length, 1,
+        'a scan started before the write must retain the newly committed operation');
+
+    for (const persisted of [true, false]) {
+        const files = new Map();
+        let writes = 0;
+        const deadline = new AbortController();
+        const device = journalDevice(files, once, { followUps: {
+            AbortSignal: { timeout: () => deadline.signal },
+            __tomatoPutFileText: async (path, text, _type, { signal }) => {
+                writes++;
+                if (persisted) files.set(path, text);
+                await new Promise((_, reject) => {
+                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                    setImmediate(() => deadline.abort());
+                });
+            },
+        } });
+        assert.equal(await device.mark(once.blockId, once.startDate, '09:00'), persisted,
+            'a timed-out response succeeds only when the original operation can be read back');
+        assert.equal(writes, 1, 'confirmation must not send a duplicate write');
+        assert.equal((await device.read()).completedOccurrences.length, persisted ? 1 : 0);
+    }
+
     const failed = journalDevice(new Map(), once);
     failed.fail();
     assert.equal(await failed.mark(id, day, '09:00'), false);

@@ -120,6 +120,9 @@ const keyContext = vm.createContext({
     Map,
     String,
     Array,
+    REMINDER_REPEAT_MODE_MANUAL: 'manual',
+    __getReminderRepeatMode: reminder => reminder.repeatMode || 'manual',
+    __normalizeReminderTaskRepeatState: state => ({ occurrenceCount: state?.occurrenceCount || 1 }),
     formatDateKey: value => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`,
 });
 vm.runInContext(`${source.slice(keyStart, keyEnd)}\nthis.assignKeys = __assignReminderDockUnfinishedRenderKeys;`, keyContext);
@@ -131,5 +134,20 @@ const futureEntries = [
 ];
 const futureKeys = Array.from(keyContext.assignKeys(futureEntries));
 assert.equal(new Set(futureKeys).size, 4, 'tomorrow and week groups must keep every same-date same-time reminder row');
+
+const earlyCompletionEntry = occurrenceCount => ({
+    kind: 'pending',
+    at: new Date(2026, 11, 4, 22, 0),
+    reminder: {
+        blockId: 'independent', repeatMode: 'manual', trigger: 'complete', interval: 'daily',
+        repeatState: { occurrenceCount },
+    },
+});
+const [secondCycleKey] = keyContext.assignKeys([earlyCompletionEntry(2)]);
+const [thirdCycleKey] = keyContext.assignKeys([earlyCompletionEntry(3)]);
+assert.notEqual(thirdCycleKey, secondCycleKey,
+    'advancing a completion-based cycle at the same time must replace the disabled row');
+assert.equal(keyContext.assignKeys([earlyCompletionEntry(3)])[0], thirdCycleKey,
+    'refreshing the same cycle must keep its row');
 
 console.log('reminder dock grouping tests passed');

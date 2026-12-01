@@ -2,13 +2,17 @@
 
 ## 2.4.7更新内容
 
-- 修复思源远程内核下无法加载插件：改用插件静态资源路径加载计时器、统计内核和语言运行时。
-- 优化启动加载；初始化中断时会超时并取消尚未完成的脚本加载。
+- 修复底栏番茄钟在思源远程内核下无法加载的问题。
+- 修复独立循环提醒提前完成后，下一轮仍排在同一时段时可能在同一天重复推进的问题，并提示该时段已记录完成。
+- 优化独立提醒的完成响应，减少通知同步缓慢和后台刷新记录的影响。
+- 优化启动加载，脚本加载超时或插件卸载时会取消未完成的加载。
 
 ### English
 
-- Fixed plugin loading with remote SiYuan kernels by loading the timer, statistics core, and language runtime from the plugin static route.
-- Improved startup reliability by timing out and canceling pending script loads when initialization is interrupted.
+- Fixed Dock Tomato failing to load with a remote SiYuan kernel.
+- Prevented an early completion from advancing a standalone recurring reminder twice on the same day when its next cycle has the same scheduled time. Dock Tomato now shows that the completion was already recorded.
+- Made standalone reminder completion more responsive and reliable when notification sync runs slowly or reminder records refresh in the background.
+- Improved startup by canceling pending script loads on unload and timing out stalled loads.
 
 <details>
 <summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>

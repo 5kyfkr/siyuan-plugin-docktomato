@@ -439,7 +439,7 @@ const loadTomatoStatsCore = async (options = {}) => {
 };
 
 const loadTomatoScript = async (signal) => {
-    if (!await loadTomatoAsset(TOMATO_SCRIPT_PATH, signal)) return false;
+    if (!await loadTomatoAsset(`${TOMATO_SCRIPT_PATH}?v=${Date.now()}`, signal)) return false;
     if (!globalThis.__dockTomato) throw new Error("Unable to initialize Dock Tomato timer");
     return true;
 };

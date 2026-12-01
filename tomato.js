@@ -8288,7 +8288,7 @@
                     completeBtn.disabled = true;
                     completeBtn.textContent = '…';
                     completeBtn.setAttribute('aria-busy', 'true');
-                    const ok = await __markReminderOccurrenceCompleted(entry.blockId, entry.dateKey, entry.timeKey, {
+                    const ok = await __completeReminderOccurrenceFromUi(entry.blockId, entry.dateKey, entry.timeKey, {
                         source: 'docktomato-expired-notification',
                         taskOccurrenceId: __getReminderRepeatMode(entry.reminder) === REMINDER_REPEAT_MODE_FOLLOW_TASK ? __getFollowTaskOccurrenceId(entry.reminder) : '',
                         scheduleSignature: __getReminderScheduleSignature(entry.reminder),
@@ -8298,11 +8298,9 @@
                         completeBtn.disabled = false;
                         __setReminderDockIcon(completeBtn, 'complete');
                         completeBtn.removeAttribute('aria-busy');
-                        showMiniToast(__tt("timer.couldNotMarkComplete"));
                         return;
                     }
                     pendingEntries = pendingEntries.filter(item => item !== entry);
-                    showMiniToast(__tt("timer.markedComplete"));
                     if (pendingEntries.length === 0) {
                         dismissNotification();
                         return;
@@ -11720,8 +11718,11 @@
                     closeDialog();
                     return;
                 }
-                const ok = await __markReminderOccurrenceCompleted(blockId, dateKey, timeKey, { occurrenceNumber: reminderOccurrenceNumber, taskOccurrenceId: reminderContext?.taskOccurrenceId, scheduleSignature: reminderContext?.scheduleSignature });
-                showMiniToast(ok ? __tt("timer.markedComplete") : __tt("timer.couldNotMarkComplete"));
+                await __completeReminderOccurrenceFromUi(blockId, dateKey, timeKey, {
+                    occurrenceNumber: reminderOccurrenceNumber,
+                    taskOccurrenceId: reminderContext?.taskOccurrenceId,
+                    scheduleSignature: reminderContext?.scheduleSignature,
+                });
                 closeDialog();
             };
             buttonContainer.appendChild(doneBtn);
@@ -41875,6 +41876,7 @@ window.__setTomatoFloatState = function (payload) {
     const __reminderOccurrenceRetentionFlights = new Map();
     let __reminderOccurrenceIndex = null;
     let __reminderOccurrenceIndexFlight = null;
+    let __reminderOccurrenceWritesDuringIndexScan = null;
     const __reminderOccurrenceRecords = new Map();
     const __getReminderOccurrenceRevision = (reminder) => JSON.stringify([
         __reminderDeleteKey(reminder.blockId, reminder),
@@ -41888,16 +41890,19 @@ window.__setTomatoFloatState = function (payload) {
     async function __loadReminderOccurrenceIndex(force = false) {
         if (!force && __reminderOccurrenceIndex && Date.now() - __reminderOccurrenceIndex.at < 60000) return __reminderOccurrenceIndex.groups;
         if (__reminderOccurrenceIndexFlight) return await __reminderOccurrenceIndexFlight;
+        const names = new Set();
+        __reminderOccurrenceWritesDuringIndexScan = names;
         const flight = (async () => {
             const entries = await __tomatoReadDir(REMINDER_OCCURRENCE_DIR, { strict: true });
-            const groups = new Map();
-            const names = new Set();
             for (const entry of entries) {
                 if (entry.isDir || entry.isSymlink || !/^[a-z0-9]+--(?:[a-z0-9]+-[a-z0-9]+|checkpoint)\.json$/.test(entry.name)) continue;
-                const key = entry.name.split('--')[0];
-                if (!groups.has(key)) groups.set(key, new Set());
-                groups.get(key).add(entry.name);
                 names.add(entry.name);
+            }
+            const groups = new Map();
+            for (const name of names) {
+                const key = name.split('--')[0];
+                if (!groups.has(key)) groups.set(key, new Set());
+                groups.get(key).add(name);
             }
             for (const name of __reminderOccurrenceRecords.keys()) {
                 if (!names.has(name)) __reminderOccurrenceRecords.delete(name);
@@ -41906,7 +41911,10 @@ window.__setTomatoFloatState = function (payload) {
             return groups;
         })();
         __reminderOccurrenceIndexFlight = flight;
-        try { return await flight; } finally { __reminderOccurrenceIndexFlight = null; }
+        try { return await flight; } finally {
+            __reminderOccurrenceIndexFlight = null;
+            __reminderOccurrenceWritesDuringIndexScan = null;
+        }
     }
 
     async function __readReminderOccurrenceRecord(name) {
@@ -42088,10 +42096,24 @@ window.__setTomatoFloatState = function (payload) {
         const op = { revision, order: Math.max(ops.at(-1)?.[1].order || 0, checkpointOrder) + 1,
             action: mutation.action, date: mutation.date, time: mutation.time,
             cycle: current.trigger === 'complete' ? (mutation.cycle || __getReminderCycleKey(current)) : '',
-            at: mutation.action === 'undo' ? '' : now.toISOString(), day: mutation.action === 'undo' ? '' : formatDateKey(now),
+            at: mutation.action === 'undo' ? '' : (mutation.doneAt || now.toISOString()),
+            day: mutation.action === 'undo' ? '' : (mutation.completionDateKey || formatDateKey(now)),
             recorded: now.toISOString(), recordedAt: now.getTime() };
-        if (!await __tomatoPutFileText(`${REMINDER_OCCURRENCE_DIR}/${name}`, JSON.stringify({ effect: __packReminderOccurrence(op), recorded: op.recorded, device: SYNC_DEVICE_ID }))) return null;
-        if (__reminderOccurrenceIndexFlight) await __reminderOccurrenceIndexFlight.catch(() => {});
+        const path = `${REMINDER_OCCURRENCE_DIR}/${name}`;
+        const payload = JSON.stringify({ effect: __packReminderOccurrence(op), recorded: op.recorded, device: SYNC_DEVICE_ID });
+        const signal = mutation.action === 'complete' ? globalThis.AbortSignal?.timeout?.(5000) : undefined;
+        let wrote = await __tomatoPutFileText(path, payload, undefined, { signal }).catch(error => {
+            if (!signal?.aborted) throw error;
+            return false;
+        });
+        if (!wrote && signal?.aborted) {
+            // The kernel can persist the file before the renderer receives a response.
+            const file = await __tomatoGetFileText(path, { signal: AbortSignal.timeout(3000) });
+            __tomatoFileTextCache.delete(path);
+            wrote = file.exists && file.text === payload;
+        }
+        if (!wrote) return null;
+        __reminderOccurrenceWritesDuringIndexScan?.add(name);
         groups = __reminderOccurrenceIndex?.groups || groups;
         if (!groups.has(key)) groups.set(key, new Set());
         groups.get(key).add(name);
@@ -43040,29 +43062,46 @@ window.__setTomatoFloatState = function (payload) {
             try {
                 const existing = await getBlockReminder(blockId);
                 if (!existing) return false;
+                const repeatMode = __getReminderRepeatMode(existing);
                 if (__isFollowTaskCheckinReminder(existing)) {
                     return __setFollowTaskReminderCheckin(blockId, existing, dateKey, timeKey, true, options);
                 }
-                const completionBased = __getReminderRepeatMode(existing) === REMINDER_REPEAT_MODE_MANUAL && existing.trigger === 'complete';
+                const completionBased = repeatMode === REMINDER_REPEAT_MODE_MANUAL && existing.trigger === 'complete';
                 const occurrenceNumber = __normalizeReminderTaskRepeatState(existing.repeatState).occurrenceCount;
                 if (completionBased && options.occurrenceNumber && Number(options.occurrenceNumber) !== occurrenceNumber) return true;
                 if (completionBased && __getReminderCompletionDateKey(existing) !== dateKey) return __getReminderCompletedSet(existing).has(k);
                 if (completionBased && !(existing.times || []).some((value) => __parseTime(value)?.key === timeKey)) return false;
                 if (completionBased && __getReminderExcludedSet(existing).has(k)) return true;
-                const next = { ...existing };
-                const arr = Array.isArray(next.completedOccurrences) ? next.completedOccurrences.map((entry) => ({ ...entry })) : [];
-                const set = __getReminderCompletedSet(next);
+                const set = __getReminderCompletedSet(existing);
                 const alreadyCompleted = set.has(k);
                 if (alreadyCompleted) return true;
-                arr.unshift({ date: String(dateKey || '').trim(), time: String(timeKey || '').trim(), doneAt: new Date().toISOString(), ...(completionBased ? { occurrenceNumber } : {}) });
+                const next = { ...existing };
+                const arr = Array.isArray(next.completedOccurrences) ? next.completedOccurrences.map((entry) => ({ ...entry })) : [];
+                const completedAt = new Date();
+                const completionDateKey = completionBased ? formatDateKey(completedAt) : '';
+                if (completionBased && dateKey > completionDateKey && arr.some(entry => entry.date === dateKey && entry.time === timeKey
+                    && (entry.completionDateKey || formatDateKey(new Date(entry.doneAt))) === completionDateKey)) {
+                    options.onDuplicateCompletion?.();
+                    return true;
+                }
+                const doneAt = completedAt.toISOString();
+                arr.unshift({ date: String(dateKey || '').trim(), time: String(timeKey || '').trim(), doneAt,
+                    ...(completionBased ? { occurrenceNumber, completionDateKey } : {}),
+                });
                 next.completedOccurrences = arr.slice(0, completionBased ? Math.max(30, (next.times?.length || 1) * 2) : 30);
                 if (completionBased) __advanceReminderCompletionCycle(next, dateKey);
                 next.updatedAt = new Date().toISOString();
                 const ok = await saveBlockReminder(blockId, next, {
-                    occurrenceMutation: { action: 'complete', date: dateKey, time: timeKey, reminder: existing },
+                    occurrenceMutation: { action: 'complete', date: dateKey, time: timeKey, reminder: existing,
+                        ...(completionBased ? { doneAt, completionDateKey } : {}),
+                    },
                 });
                 if (ok) {
-                    try { await __cancelReminderOccurrenceNotifications(blockId, dateKey, timeKey); } catch (e) {}
+                    try {
+                        const cancellation = __cancelReminderOccurrenceNotifications(blockId, dateKey, timeKey).catch(() => {});
+                        // The independent reminder is already saved when notification cleanup starts.
+                        if (repeatMode !== REMINDER_REPEAT_MODE_MANUAL) await cancellation;
+                    } catch (e) {}
                     try { refreshReminderDockPanel(); } catch (e) {}
                     try { updateReminderBadge(); } catch (e) {}
                     committed = { existing, next };
@@ -43077,6 +43116,20 @@ window.__setTomatoFloatState = function (payload) {
         }
         return ok;
     };
+
+    async function __completeReminderOccurrenceFromUi(blockId, dateKey, timeKey, options) {
+        let ok = false;
+        let duplicateCompletion = false;
+        try {
+            ok = await __markReminderOccurrenceCompleted(blockId, dateKey, timeKey, {
+                ...options,
+                onDuplicateCompletion: () => { duplicateCompletion = true; },
+            });
+        } catch {}
+        if (duplicateCompletion) showMiniToast(__tt("timer.sameDayReminderCompletionRecorded"), 3000);
+        else showMiniToast(ok ? __tt("timer.markedComplete") : __tt("timer.couldNotMarkComplete"));
+        return ok;
+    }
 
     const __deleteReminderOccurrence = (blockId, dateKey, timeKey, options = {}) => __withReminderOccurrenceMutation(blockId, async () => {
         const occurrenceKey = __reminderOccurrenceKey(dateKey, timeKey);
@@ -46392,7 +46445,13 @@ window.__setTomatoFloatState = function (payload) {
             });
             if (!saveResult) return false;
             if (saveResult.journalOnly) __invalidateReminderDockCache();
-            try { await __syncReminderDeviceSchedule(reminderBlockId, null); } catch (e) {}
+            const mutation = options.occurrenceMutation;
+            const independentCompletion = mutation?.action === 'complete'
+                && __getReminderRepeatMode(mutation.reminder) === REMINDER_REPEAT_MODE_MANUAL;
+            try {
+                const deviceSync = __syncReminderDeviceSchedule(reminderBlockId, null).catch(() => {});
+                if (!independentCompletion) await deviceSync;
+            } catch (e) {}
             if (!options?.skipTaskAttrUpdatedEvent) {
                 if (!saveResult.journalOnly) dispatchTomatoTaskAttrUpdated(attrContext, 'bookmark', '⏰', { databaseFlushed: true });
                 dispatchTomatoTaskAttrUpdated(
@@ -46403,7 +46462,10 @@ window.__setTomatoFloatState = function (payload) {
                 );
             }
             try { refreshReminderDockPanel(); } catch (e) {}
-            try { await updateReminderBadge(); } catch (e) {}
+            try {
+                const badgeRefresh = Promise.resolve(updateReminderBadge()).catch(() => {});
+                if (!independentCompletion) await badgeRefresh;
+            } catch (e) {}
             try {
                 if (!options?.skipSiyuanSync) __scheduleReminderSiyuanSync();
             } catch (e) {}
@@ -48096,7 +48158,11 @@ window.__setTomatoFloatState = function (payload) {
             const at = entry?.at;
             const dateKey = formatDateKey(at);
             const timeKey = String(at?.getHours?.() ?? '').padStart(2, '0') + ':' + String(at?.getMinutes?.() ?? '').padStart(2, '0');
-            const baseKey = `u|${String(entry?.kind || '')}|${String(reminder.blockId || '')}|${dateKey}|${timeKey}`;
+            const completionBased = reminder.trigger === 'complete' && reminder.interval !== 'once'
+                && __getReminderRepeatMode(reminder) === REMINDER_REPEAT_MODE_MANUAL;
+            // Early completion can schedule the next cycle at the same date and time.
+            const cycle = completionBased ? `|${__normalizeReminderTaskRepeatState(reminder.repeatState).occurrenceCount}` : '';
+            const baseKey = `u|${String(entry?.kind || '')}|${String(reminder.blockId || '')}|${dateKey}|${timeKey}${cycle}`;
             const occurrenceIndex = keyCounts.get(baseKey) || 0;
             keyCounts.set(baseKey, occurrenceIndex + 1);
             entry.__dockRenderKey = `${baseKey}|${occurrenceIndex}`;
@@ -48487,13 +48553,17 @@ window.__setTomatoFloatState = function (payload) {
                 refs.moreBtn.disabled = true;
                 refs.mobileBtn.disabled = true;
                 item.style.opacity = '0.62';
-                const ok = await __markReminderOccurrenceCompleted(reminder.blockId, dateKey, timeKey, { taskOccurrenceId: __getFollowTaskOccurrenceId(reminder), scheduleSignature: __getReminderScheduleSignature(reminder), occurrenceNumber: reminder.trigger === 'complete' ? __normalizeReminderTaskRepeatState(reminder.repeatState).occurrenceCount : null });
-                showMiniToast(ok ? __tt("timer.markedComplete") : __tt("timer.couldNotMarkComplete"));
-                if (!ok) {
+                try {
+                    await __completeReminderOccurrenceFromUi(reminder.blockId, dateKey, timeKey, {
+                        taskOccurrenceId: __getFollowTaskOccurrenceId(reminder),
+                        scheduleSignature: __getReminderScheduleSignature(reminder),
+                        occurrenceNumber: reminder.trigger === 'complete' ? __normalizeReminderTaskRepeatState(reminder.repeatState).occurrenceCount : null,
+                    });
+                } finally {
                     refs.doneBtn.disabled = false;
                     refs.moreBtn.disabled = false;
                     refs.mobileBtn.disabled = false;
-                    item.style.opacity = previousOpacity || '';
+                    item.style.opacity = previousOpacity;
                 }
                 __invalidateReminderDockCache();
                 renderReminderDockList('time', false);

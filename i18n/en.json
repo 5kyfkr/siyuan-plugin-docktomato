@@ -231,6 +231,7 @@
   "timer.donewarnings": "Complete reminder: {textContent}",
   "timer.theReminderOccurrenceIsMissingAndCannotBeCompleted": "The reminder occurrence is missing and cannot be completed",
   "timer.couldNotMarkComplete": "Could not mark complete",
+  "timer.sameDayReminderCompletionRecorded": "Completion for this reminder time was already recorded today",
   "timer.markedComplete": "Marked complete",
   "timer.inTotal": "...{length} in total",
   "timer.howToUse": "💡 How to use",

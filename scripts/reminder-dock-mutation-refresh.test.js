@@ -174,3 +174,43 @@ test('forced refresh still paints its own newly loaded result', async () => {
     await render;
     assert.deepEqual(h.painted, [[{ done: true }]]);
 });
+
+for (const outcome of ['success', 'duplicate', 'failure', 'rejection']) {
+    test(`a reused reminder row becomes usable after completion ${outcome}`, async () => {
+        const completion = deferred();
+        const refs = { doneBtn: { disabled: false }, moreBtn: { disabled: false }, mobileBtn: { disabled: false } };
+        const item = { style: { opacity: '' } };
+        const calls = [];
+        let toast;
+        const context = vm.createContext({
+            refs, item, reminder: { blockId: 'independent' }, dateKey: '2026-12-04', timeKey: '22:00',
+            __getFollowTaskOccurrenceId: () => '',
+            __getReminderScheduleSignature: () => '',
+            __markReminderOccurrenceCompleted: (_id, _date, _time, { onDuplicateCompletion }) => {
+                calls.push('complete');
+                if (outcome === 'duplicate') onDuplicateCompletion();
+                return completion.promise;
+            },
+            __tt: key => key,
+            showMiniToast: (message, duration) => { toast = { message, duration }; },
+            __invalidateReminderDockCache: () => calls.push('invalidate'),
+            renderReminderDockList: () => calls.push('render'),
+        });
+        vm.runInContext(between('    async function __completeReminderOccurrenceFromUi(', '    const __deleteReminderOccurrence =')
+            + between('            refs.doneBtn.onclick = async (event) => {', '\n        };'), context);
+        const click = refs.doneBtn.onclick({ preventDefault() {}, stopPropagation() {} });
+        assert.ok(Object.values(refs).every(button => button.disabled));
+        assert.equal(item.style.opacity, '0.62');
+
+        if (outcome === 'rejection') completion.reject(new Error('completion failed'));
+        else completion.resolve(outcome === 'success' || outcome === 'duplicate');
+        await click;
+
+        assert.ok(Object.values(refs).every(button => !button.disabled));
+        assert.equal(item.style.opacity, '');
+        const message = outcome === 'duplicate' ? 'timer.sameDayReminderCompletionRecorded'
+            : outcome === 'success' ? 'timer.markedComplete' : 'timer.couldNotMarkComplete';
+        assert.deepEqual(toast, { message, duration: outcome === 'duplicate' ? 3000 : undefined });
+        assert.deepEqual(calls, ['complete', 'invalidate', 'render']);
+    });
+}
