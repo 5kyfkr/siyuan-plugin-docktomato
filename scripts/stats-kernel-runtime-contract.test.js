@@ -18,8 +18,8 @@ assert.equal(manifest.minAppVersion, '3.8.1', 'the plugin must require the SiYua
 assert.equal(manifest.disabledInPublish, true, 'the plugin must stay disabled in SiYuan publish-service pages');
 const rendererSource = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
 assert.doesNotMatch(rendererSource, /require\(["']\.\/kernel\.js["']\)/, 'plugin: renderer code cannot resolve relative CommonJS modules');
-assert.match(rendererSource, /TOMATO_STATS_SCRIPT_PATH[\s\S]*loadTomatoStatsCore[\s\S]*document\.createElement\("script"\)/,
-    'the renderer must load the shared core through the installed plugin file API');
+assert.match(rendererSource, /TOMATO_STATS_SCRIPT_PATH = `\/plugins\/[\s\S]*script\.src = path;[\s\S]*loadTomatoAsset\(TOMATO_STATS_SCRIPT_PATH, options\.signal\)/,
+    'the renderer must load the shared core through the installed plugin static route');
 const siyuan = {
     plugin: { lifecycle: {} },
     rpc: {

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.4.7更新内容
+
+- 修复思源远程内核下无法加载插件：改用插件静态资源路径加载计时器、统计内核和语言运行时。
+- 优化启动加载；初始化中断时会超时并取消尚未完成的脚本加载。
+
+### English
+
+- Fixed plugin loading with remote SiYuan kernels by loading the timer, statistics core, and language runtime from the plugin static route.
+- Improved startup reliability by timing out and canceling pending script loads when initialization is interrupted.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.4.6更新内容
 
 - **新增循环任务提醒延期选项**
@@ -19,9 +32,6 @@
 - Improved cross-device syncing of standalone reminder completions, undos, skips, and deletions in unencrypted notebooks. Old reminder activity records are cleaned up annually.
 - Fixed lunar reminder scheduling in short and leap months, and daily reminder dates across daylight saving time changes.
 - Fixed submenu arrow alignment in the document tree context menu.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.4.5更新内容
 

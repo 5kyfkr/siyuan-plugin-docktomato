@@ -38,6 +38,6 @@
     }
 
     const api = Object.freeze({ normalizeLanguage, normalizePreference, createI18n });
-    if (typeof module === 'object' && module.exports) module.exports = api;
     if (typeof document !== 'undefined') root.__dockTomatoI18nRuntime = api;
+    else if (typeof module === 'object' && module.exports) module.exports = api;
 })(globalThis);

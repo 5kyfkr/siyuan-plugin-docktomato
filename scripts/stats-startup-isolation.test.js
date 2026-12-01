@@ -11,7 +11,7 @@ const statsCore = require(path.join(root, 'kernel.js'));
 const start = source.indexOf('const installTomatoStatsFacade = async (plugin, options = {}) => {');
 const end = source.indexOf('\n\nconst saveMainSettings', start);
 assert.ok(start >= 0 && end > start, 'statistics startup runtime must remain extractable');
-assert.match(source, /await loadTomatoScript\(\);[\s\S]*void initializeTomatoStats\(this\)/,
+assert.match(source, /await loadTomatoScript\(signal\)[\s\S]*void initializeTomatoStats\(this\)/,
     'the timer script must load before optional statistics startup begins');
 
 function createHarness({ fallbackMeta, fetchText }) {

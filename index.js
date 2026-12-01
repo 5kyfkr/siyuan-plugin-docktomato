@@ -4,8 +4,8 @@ let tomatoStatsCore = null;
 let tomatoAppId = "";
 
 const PLUGIN_ID = "siyuan-plugin-docktomato";
-const TOMATO_SCRIPT_PATH = `/data/plugins/${PLUGIN_ID}/tomato.js`;
-const TOMATO_STATS_SCRIPT_PATH = `/data/plugins/${PLUGIN_ID}/kernel.js`;
+const TOMATO_SCRIPT_PATH = `/plugins/${PLUGIN_ID}/tomato.js`;
+const TOMATO_STATS_SCRIPT_PATH = `/plugins/${PLUGIN_ID}/kernel.js`;
 const PLUGIN_STORAGE_DIR = "/data/storage/petal/siyuan-plugin-docktomato";
 const TOMATO_HISTORY_INDEX_PATH = `${PLUGIN_STORAGE_DIR}/history/history-index.json`;
 const LEGACY_STORAGE_DIR = "/data/storage";
@@ -394,6 +394,26 @@ const installTomatoHistoryWriter = (plugin, scope = "history") => {
     return bridge;
 };
 
+const loadTomatoAsset = (path, signal) => new Promise((resolve, reject) => {
+    if (signal?.aborted) return resolve(false);
+    const script = document.createElement("script");
+    const finish = (error) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        script.onload = script.onerror = null;
+        script.remove();
+        if (error) reject(error);
+        else resolve(!signal?.aborted);
+    };
+    const cancel = () => finish();
+    const timer = setTimeout(() => finish(new Error("Script load timed out")), 12000);
+    signal?.addEventListener("abort", cancel, { once: true });
+    script.onload = () => finish();
+    script.onerror = () => finish(new Error(`Unable to load ${path}`));
+    script.src = path;
+    try { document.head.appendChild(script); } catch (error) { finish(error); }
+});
+
 const loadTomatoStatsCore = async (options = {}) => {
     const existing = globalThis.__dockTomatoStatsCore;
     if (existing && typeof existing.queryFocus === "function") {
@@ -401,16 +421,9 @@ const loadTomatoStatsCore = async (options = {}) => {
         return true;
     }
     try {
-        const code = await fetchText("/api/file/getFile", { path: TOMATO_STATS_SCRIPT_PATH }, options);
-        if (!code || !code.trim()) throw new Error("empty statistics core");
-        const script = document.createElement("script");
-        script.textContent = code + "\n//# sourceURL=docktomato-kernel-core.js";
-        document.head.appendChild(script);
-        script.remove();
+        if (!await loadTomatoAsset(TOMATO_STATS_SCRIPT_PATH, options.signal)) return false;
         const core = globalThis.__dockTomatoStatsCore;
         if (typeof options?.isCurrent === "function" && !options.isCurrent()) {
-            try { delete globalThis.__dockTomatoStatsCore; } catch (e) {}
-            tomatoStatsCore = null;
             return false;
         }
         if (!core || typeof core.queryFocus !== "function" || typeof core.queryRoutine !== "function") {
@@ -425,22 +438,10 @@ const loadTomatoStatsCore = async (options = {}) => {
     }
 };
 
-const loadTomatoScript = async () => {
-    try {
-        const code = await fetchText("/api/file/getFile", { path: TOMATO_SCRIPT_PATH });
-        if (!code || !code.trim()) throw new Error("empty script");
-        
-        // Use script tag injection instead of eval for better debugging and potential performance
-        const script = document.createElement("script");
-        script.textContent = code + "\n//# sourceURL=tomato.js";
-        document.head.appendChild(script);
-        script.remove(); // Remove tag after execution to keep DOM clean
-        
-        return true;
-    } catch (e) {
-        console.error("[tomato] load script failed", e);
-        return false;
-    }
+const loadTomatoScript = async (signal) => {
+    if (!await loadTomatoAsset(TOMATO_SCRIPT_PATH, signal)) return false;
+    if (!globalThis.__dockTomato) throw new Error("Unable to initialize Dock Tomato timer");
+    return true;
 };
 
 const ensureDir = async (path) => {
@@ -822,6 +823,9 @@ const initializeTomatoStats = async (plugin) => {
     const generation = ++tomatoStatsStartupGeneration;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const isCurrent = () => generation === tomatoStatsStartupGeneration && plugin?._isUnloaded !== true;
+    const lifetime = plugin?._scriptController?.signal;
+    const cancel = () => controller?.abort();
+    lifetime?.addEventListener("abort", cancel, { once: true });
     let timer = null;
     try {
         const timeout = new Promise((resolve, reject) => {
@@ -848,7 +852,8 @@ const initializeTomatoStats = async (plugin) => {
         void Promise.resolve(facade.hydrateFallback?.()).catch(() => {});
         return facade;
     } catch (e) {
-        if (generation === tomatoStatsStartupGeneration) tomatoStatsStartupGeneration += 1;
+        if (!isCurrent()) return null;
+        tomatoStatsStartupGeneration += 1;
         const facade = globalThis.__dockTomatoStatsFacade;
         if (globalThis.__dockTomato?.stats === facade) globalThis.__dockTomato.stats = null;
         try { delete globalThis.__dockTomatoStatsFacade; } catch (error) {}
@@ -857,6 +862,7 @@ const initializeTomatoStats = async (plugin) => {
         dispatchTomatoStatsAvailability(false);
         return null;
     } finally {
+        lifetime?.removeEventListener("abort", cancel);
         if (timer !== null) clearTimeout(timer);
     }
 };
@@ -1176,12 +1182,8 @@ module.exports = class TomatoTimerPlugin extends Plugin {
         return false;
     }
 
-    async initializeLanguage() {
-        const source = await fetchText("/api/file/getFile", { path: `/data/plugins/${PLUGIN_ID}/i18n/runtime.js` });
-        const script = document.createElement("script");
-        script.textContent = source;
-        document.head.appendChild(script);
-        script.remove();
+    async initializeLanguage(signal) {
+        if (!await loadTomatoAsset(`/plugins/${PLUGIN_ID}/i18n/runtime.js`, signal)) return false;
         const runtime = globalThis.__dockTomatoI18nRuntime;
         if (!runtime) throw new Error("Unable to load Dock Tomato language runtime");
         const preference = runtime.normalizePreference(globalThis.__dockTomatoMainSettings?.uiLanguage);
@@ -1189,14 +1191,18 @@ module.exports = class TomatoTimerPlugin extends Plugin {
         const locale = preference === "system" ? runtime.normalizeLanguage(hostLanguage) : preference;
         let messages = this.i18n || {};
         if (messages.__locale !== locale) {
-            messages = JSON.parse(await fetchText("/api/file/getFile", { path: `/data/plugins/${PLUGIN_ID}/i18n/${locale}.json` }));
+            messages = JSON.parse(await fetchText("/api/file/getFile", { path: `/data/plugins/${PLUGIN_ID}/i18n/${locale}.json` }, { signal }));
         }
+        if (signal?.aborted) return false;
         this.i18n = messages;
         globalThis.__dockTomatoI18n = runtime.createI18n(messages, { locale, preference });
+        return true;
     }
 
     async onload() {
         this._isUnloaded = false;
+        this._scriptController = new AbortController();
+        const signal = this._scriptController.signal;
         tomatoAppId = String(this.app?.appId || "");
         const runtimeMobile = isRuntimeMobileClient();
         const runtimeNativeMobile = isNativeMobileRuntimeClient();
@@ -1229,8 +1235,10 @@ module.exports = class TomatoTimerPlugin extends Plugin {
         this._historyWriter = installTomatoHistoryWriter(this);
         this._timerWriter = installTomatoHistoryWriter(this, "timer");
         this._accountingWriter = installTomatoHistoryWriter(this, "accounting");
-        globalThis.__dockTomatoMainSettings = await loadMainSettings();
-        await this.initializeLanguage();
+        const mainSettings = await loadMainSettings();
+        if (signal.aborted) return;
+        globalThis.__dockTomatoMainSettings = mainSettings;
+        if (!await this.initializeLanguage(signal) || signal.aborted) return;
         globalThis.__dockTomatoSetLanguage = async (value) => {
             const uiLanguage = globalThis.__dockTomatoI18nRuntime.normalizePreference(value);
             const next = { ...globalThis.__dockTomatoMainSettings, uiLanguage };
@@ -1238,7 +1246,7 @@ module.exports = class TomatoTimerPlugin extends Plugin {
             globalThis.__dockTomatoMainSettings = next;
             return uiLanguage;
         };
-        await loadTomatoScript();
+        if (!await loadTomatoScript(signal) || signal.aborted) return;
         dispatchTomatoStatsAvailability(false);
         void initializeTomatoStats(this);
 
@@ -1325,6 +1333,7 @@ module.exports = class TomatoTimerPlugin extends Plugin {
 
     onunload() {
         this._isUnloaded = true;
+        this._scriptController?.abort();
         tomatoStatsStartupGeneration += 1;
         // 清理定时器和事件监听器
         try {

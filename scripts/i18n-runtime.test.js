@@ -40,7 +40,12 @@ test('the host reads the shared preference before scripts initialize and saves i
         require: () => ({ Plugin: class {}, Setting: class {}, platformUtils: {} }),
     };
     const context = vm.createContext(host);
-    host.document = { createElement: () => ({ remove() {} }), head: { appendChild: script => vm.runInContext(script.textContent, context) } };
+    host.document = { createElement: () => ({ remove() {} }), head: { appendChild(script) {
+        assert.equal(script.src, '/plugins/siyuan-plugin-docktomato/i18n/runtime.js');
+        assert.equal(script.textContent, undefined);
+        vm.runInContext(read('i18n/runtime.js'), context);
+        script.onload();
+    } } };
     host.fetch = async (_url, options) => {
         if (options.body instanceof FormData) {
             const file = options.body.get('file');
@@ -48,20 +53,19 @@ test('the host reads the shared preference before scripts initialize and saves i
             return { ok: true, json: async () => ({ code: 0 }) };
         }
         const payload = JSON.parse(options.body);
-        return { ok: true, status: 200, text: async () => payload.path.endsWith('runtime.js')
-            ? read('i18n/runtime.js') : JSON.stringify(messages[payload.path.endsWith('zh-CN.json') ? 'zh-CN' : 'en']) };
+        return { ok: true, status: 200, text: async () => JSON.stringify(messages[payload.path.endsWith('zh-CN.json') ? 'zh-CN' : 'en']) };
     };
     vm.runInContext(source + '\nglobalThis.saveMainForTest = saveMainSettings;', context);
     const plugin = new host.module.exports();
     plugin.i18n = messages['zh-CN'];
     await plugin.initializeLanguage();
+    assert.equal(host.module.exports, plugin.constructor, 'language loading must not overwrite the host module');
     assert.equal(host.__dockTomatoI18n.locale, 'en');
     assert.equal(host.__taskHorizonHostBridge.i18n.locale, 'zh-CN', 'Task Horizon has an independent language');
     assert.equal(await host.saveMainForTest({ remindersEnabled: false, uiLanguage: 'en' }), true);
     assert.deepEqual(requests.at(-1), { remindersEnabled: false, uiLanguage: 'en' });
     const onload = source.slice(source.indexOf('    async onload()'));
-    assert.ok(onload.indexOf('await loadMainSettings()') < onload.indexOf('await this.initializeLanguage()'));
-    assert.ok(onload.indexOf('await this.initializeLanguage()') < onload.indexOf('await loadTomatoScript()'));
+    assert.match(onload, /await loadMainSettings\(\)[\s\S]*await this\.initializeLanguage\(signal\)[\s\S]*await loadTomatoScript\(signal\)/);
     assert.match(source, /if \(!await saveMainSettings\(next\)\) throw/);
 });
 

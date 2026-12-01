@@ -6,6 +6,14 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
+## 2.4.7 Release notes
+
+- Fixed plugin loading with remote SiYuan kernels by loading the timer, statistics core, and language runtime from the plugin static route.
+- Improved startup reliability by timing out and canceling pending script loads when initialization is interrupted.
+
+<details>
+<summary>Previous updates (click to expand)</summary>
+
 ## 2.4.6 Release notes
 
 - **New postponement options for recurring tasks**
@@ -15,9 +23,6 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 - Improved cross-device syncing of standalone reminder completions, undos, skips, and deletions in unencrypted notebooks. Old reminder activity records are cleaned up annually.
 - Fixed lunar reminder scheduling in short and leap months, and daily reminder dates across daylight saving time changes.
 - Fixed submenu arrow alignment in the document tree context menu.
-
-<details>
-<summary>Previous updates (click to expand)</summary>
 
 ## 2.4.5 Release notes
 
