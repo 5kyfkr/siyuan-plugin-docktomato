@@ -9276,10 +9276,12 @@
             contentArea.innerHTML = `
                 <div style="padding: 20px; color: var(--b3-theme-error); text-align: center;">
                     <p><strong>${__tt("timer.couldNotRenderContent")}</strong></p>
-                    <p style="font-size: 12px; margin-top: 10px;">${error.message}</p>
-                    <button onclick="location.reload()" style="margin-top: 15px; padding: 8px 16px; background: var(--b3-theme-primary); color: white; border: none; border-radius: 4px; cursor: pointer;">${__tt("timer.refreshPage")}</button>
+                    <p class="tomato-focus-time-render-error" style="font-size: 12px; margin-top: 10px;"></p>
+                    <button type="button" data-focus-time-reload style="margin-top: 15px; padding: 8px 16px; background: var(--b3-theme-primary); color: white; border: none; border-radius: 4px; cursor: pointer;">${__tt("timer.refreshPage")}</button>
                 </div>
             `;
+            contentArea.querySelector('.tomato-focus-time-render-error').textContent = error.message;
+            contentArea.querySelector('[data-focus-time-reload]').addEventListener('click', () => location.reload());
         }
     }
 
@@ -24182,6 +24184,11 @@ function calculateWeeklyStats(dailyStatsArray) {
             overflow-x: auto;
         `;
         
+        tableContainer.addEventListener('click', event => {
+            const row = event.target.closest('[data-history-date]');
+            if (row) showPage(row.dataset.historyDate);
+        });
+
         const renderPage = () => {
             const startIdx = (currentPage - 1) * ITEMS_PER_PAGE;
             const endIdx = Math.min(startIdx + ITEMS_PER_PAGE, dailyStatsArray.length);
@@ -24212,13 +24219,7 @@ function calculateWeeklyStats(dailyStatsArray) {
                 
                 currentTableHTML += `
                     <div style="display: grid; grid-template-columns: 90px repeat(9, 1fr); gap: 5px; padding: 8px; background: ${bgColor}; border-bottom: 1px solid var(--b3-theme-surface-light); min-width: 980px; cursor: pointer;"
-                         onclick="const dialog = document.getElementById('tomy-tomato-history-dialog');
-                                  if (dialog) {
-                                      const contentArea = dialog.querySelector('#tomy-tomato-history-content');
-                                      if (contentArea) {
-                                          window.showPage('${day.date}');
-                                      }
-                                  }">
+                         data-history-date="${day.date}">
                         <div style="text-align: left; font-weight: bold;">${day.date}</div>
                         <div style="text-align: center;">${day.tomatoCount}</div>
                         <div style="text-align: center; color: ${actualColor};">${__tt("timer.min4", { value1: formatHistoryStatNumber(day.tomatoActual) })}</div>

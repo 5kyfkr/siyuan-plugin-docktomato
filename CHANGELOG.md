@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.8更新内容
+
+- 修复思源远程内核下的兼容性问题。点击「每日详细统计」中的日期可打开当天记录，「时间范围设置」渲染失败后可点击「刷新页面」。
+
+### English
+
+- Fixed compatibility with remote SiYuan kernels. Clicking a date in **Daily details** now opens that day’s records, and **Refresh page** works if **Focus period settings** fails to render.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.4.7更新内容
 
 - 修复底栏番茄钟在思源远程内核下无法加载的问题。
@@ -13,9 +24,6 @@
 - Prevented an early completion from advancing a standalone recurring reminder twice on the same day when its next cycle has the same scheduled time. Dock Tomato now shows that the completion was already recorded.
 - Made standalone reminder completion more responsive and reliable when notification sync runs slowly or reminder records refresh in the background.
 - Improved startup by canceling pending script loads on unload and timing out stalled loads.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.4.6更新内容
 
