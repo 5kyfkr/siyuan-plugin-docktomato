@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.9更新内容
+
+- 桌面悬浮窗会记住最后摆放的位置，重启思源后自动恢复。
+
+### English
+
+- The desktop floating timer remembers its last position and restores it after SiYuan restarts.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.4.8更新内容
 
 - 修复思源远程内核下的兼容性问题。点击「每日详细统计」中的日期可打开当天记录，「时间范围设置」渲染失败后可点击「刷新页面」。
@@ -7,9 +18,6 @@
 ### English
 
 - Fixed compatibility with remote SiYuan kernels. Clicking a date in **Daily details** now opens that day’s records, and **Refresh page** works if **Focus period settings** fails to render.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.4.7更新内容
 

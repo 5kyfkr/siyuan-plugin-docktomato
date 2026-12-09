@@ -6,12 +6,16 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
-## 2.4.8 Release notes
+## 2.4.9 Release notes
 
-- Fixed compatibility with remote SiYuan kernels. Clicking a date in **Daily details** now opens that day’s records, and **Refresh page** works if **Focus period settings** fails to render.
+- The desktop floating timer remembers its last position and restores it after SiYuan restarts.
 
 <details>
 <summary>Previous updates (click to expand)</summary>
+
+## 2.4.8 Release notes
+
+- Fixed compatibility with remote SiYuan kernels. Clicking a date in **Daily details** now opens that day’s records, and **Refresh page** works if **Focus period settings** fails to render.
 
 ## 2.4.7 Release notes
 

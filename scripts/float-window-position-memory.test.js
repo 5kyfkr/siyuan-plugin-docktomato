@@ -11,15 +11,18 @@ const extract = (start, end) => {
     assert.ok(from >= 0 && to > from, start);
     return source.slice(from, to);
 };
-const keys = extract('    const MOBILE_FLOAT_POSITION_STORAGE_KEY', '    const PLUGIN_STORAGE_PARENT_DIR');
+const keys = extract('    const MOBILE_FLOAT_POSITION_STORAGE_KEY', '    const LEGACY_HISTORY_FILE_PATH');
 const mobileState = extract('    function loadMobileFloatBarPosition()', '    // 🔧 性能优化：悬浮窗事件处理函数引用');
 const mobileCreate = extract('    function createDraggableFloatBar()', '    // 显示悬浮条（面包屑按钮点击时调用）');
 const desktopState = extract('    let desktopFloatWindowState =', '    const desktopFloatWindowHandlers');
-const desktopSet = extract('    function saveDesktopFloatWindowBounds()', '    function setDesktopMinimizedFloatWindowExpanded');
+const desktopSet = extract('    function parseDesktopFloatWindowBounds(', '    function setDesktopMinimizedFloatWindowExpanded');
 const desktopGeometry = extract('    function getDesktopFloatWindowStoredBoundsFromDisplayBounds', '    function getDesktopFloatWindowElectronSupport');
 const desktopPosition = extract('    function positionDesktopMinimizedFloatWindow', '    async function refreshDesktopMinimizedFloatWindow');
+const desktopSync = extract('    async function syncDesktopMinimizedFloatWindow', '    function scheduleDesktopMinimizedFloatWindowSync');
 const mobileKey = /MOBILE_FLOAT_POSITION_STORAGE_KEY = '([^']+)'/.exec(keys)[1];
 const desktopKey = /DESKTOP_FLOAT_BOUNDS_STORAGE_KEY = '([^']+)'/.exec(keys)[1];
+const desktopFilePath = '/data/storage/petal/siyuan-plugin-docktomato/tomato-desktop-float-bounds.json';
+const persistedDesktop = new Map();
 const values = new Map();
 const storage = {
     getItem: key => values.get(key) ?? null,
@@ -59,11 +62,16 @@ function mobile(localStorage = storage, width = 390, height = 844) {
     return { context, bar: nodes.get('siyuan-tomato-float-bar'), documentHandlers, windowHandlers };
 }
 
-function desktop(localStorage = storage, circular = false, area = { x: 0, y: 0, width: 1920, height: 1080 }) {
+function desktop(localStorage = storage, circular = false, area = { x: 0, y: 0, width: 1920, height: 1080 }, files = persistedDesktop) {
     let bounds = null;
     const win = { isDestroyed: () => false, setBounds: value => { bounds = { ...value }; } };
     const context = vm.createContext({
-        localStorage, desktopFloatWindowDragState: null,
+        localStorage,
+        __tomatoGetFileText: async key => ({ exists: files.has(key), text: files.get(key) || '' }),
+        __tomatoQueueFileWrite: (_key, action) => Promise.resolve().then(action),
+        __tomatoEnsureDir: async () => true,
+        __tomatoPutFileText: async (key, value) => { files.set(key, value); return true; },
+        desktopFloatWindowDragState: null,
         desktopFloatWindowIgnoreMoveUntilMs: 0, desktopFloatWindowProgrammaticBounds: null,
         DESKTOP_FLOAT_WINDOW_DEFAULT_RIGHT_MARGIN: 20, DESKTOP_FLOAT_WINDOW_EXPANDED_EXTRA_LEFT_OFFSET: 10,
         isDesktopFloatWindowCircularTimerStyleEnabled: () => circular,
@@ -83,6 +91,7 @@ function desktop(localStorage = storage, circular = false, area = { x: 0, y: 0, 
 }
 
 // Touch drag, then a fresh runtime reading the same device-local storage.
+(async () => {
 let phone = mobile();
 phone.bar.handlers.touchstart({ target: phone.bar, touches: [{ clientX: 320, clientY: 670 }] });
 phone.documentHandlers.touchmove({ touches: [{ clientX: 300, clientY: 640 }] });
@@ -113,13 +122,21 @@ for (const circular of [false, true]) {
     app.context.setDesktopFloatWindowBounds(app.win, expected);
     assert.equal(values.has(desktopKey), false, 'drag frames must not synchronously write localStorage');
     app.context.desktopFloatWindowDragState = null;
-    app.context.saveDesktopFloatWindowBounds();
+    await app.context.saveDesktopFloatWindowBounds();
+    assert.ok(Number.isFinite(JSON.parse(persistedDesktop.get(desktopFilePath))?.x), 'drag release must save bounds to the workspace');
     app = desktop(storage, circular);
     app.context.positionDesktopMinimizedFloatWindow(app.win);
     assert.deepEqual(app.bounds(), expected, 'reload must preserve the visible position for both styles');
+    const restartedStorage = new Map();
+    app = desktop(restartedStorage, circular);
+    await app.context.loadDesktopFloatWindowBounds();
+    app.context.positionDesktopMinimizedFloatWindow(app.win);
+    assert.deepEqual(app.bounds(), expected, 'SiYuan restart must restore bounds even with fresh localStorage');
 
     // Coordinates on a display to the left remain valid; removing that display recovers on the primary screen.
+    app = desktop(storage, circular);
     app.context.setDesktopFloatWindowBounds(app.win, { ...expected, x: -900, y: 200 });
+    await app.context.saveDesktopFloatWindowBounds();
     app = desktop(storage, circular, { x: -1920, y: 0, width: 1920, height: 1080 });
     app.context.positionDesktopMinimizedFloatWindow(app.win);
     assert.equal(app.bounds().x, -900);
@@ -141,4 +158,10 @@ const denied = { getItem() { throw Error('denied'); }, setItem() { throw Error('
 assert.doesNotThrow(() => mobile(denied));
 const app = desktop(denied);
 assert.doesNotThrow(() => app.context.positionDesktopMinimizedFloatWindow(app.win));
+assert.match(desktopSync, /ensureDesktopMinimizedFloatWindow\(\);[\s\S]*?await loadDesktopFloatWindowBounds\(\);[\s\S]*?positionDesktopMinimizedFloatWindow\(win\)/,
+    'desktop startup must load workspace bounds before creating the window');
 console.log('float window position memory tests passed');
+})().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});

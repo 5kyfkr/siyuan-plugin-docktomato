@@ -97,6 +97,7 @@ const createHarness = ({ pathname = '/stage/build/app/', displayMode = 'minimize
         shouldShowDesktopMinimizedFloatWindowForTimerState: () => true,
         shouldShowDesktopFloatWindow: () => true,
         handleDesktopFloatWindowThemeMaybeChanged() {},
+        loadDesktopFloatWindowBounds: async () => {},
         positionDesktopMinimizedFloatWindow() {},
         refreshDesktopMinimizedFloatWindow: async () => {},
         __tomatoTrackTimeout() { throw new Error('disposed runtime must not schedule work'); },

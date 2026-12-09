@@ -1270,6 +1270,7 @@
 
     const PLUGIN_STORAGE_PARENT_DIR = '/data/storage/petal';
     const PLUGIN_STORAGE_DIR = '/data/storage/petal/siyuan-plugin-docktomato';
+    const DESKTOP_FLOAT_BOUNDS_FILE_PATH = `${PLUGIN_STORAGE_DIR}/tomato-desktop-float-bounds.json`;
     const LEGACY_HISTORY_FILE_PATH = '/data/storage/tomato-history.json';
     const LEGACY_SETTINGS_FILE_PATH = '/data/storage/tomato-settings.json';
     const LEGACY_FOCUS_TIME_SETTINGS_PATH = '/data/storage/tomato-focus-settings.json';
@@ -27243,6 +27244,8 @@ function calculateWeeklyStats(dailyStatsArray) {
         circularExpandedLeft: true,
         dismissed: false
     };
+    let desktopFloatWindowBoundsLoadPromise = null;
+    let desktopFloatWindowBoundsLoaded = false;
     const desktopFloatWindowHandlers = {
         minimize: null,
         restore: null,
@@ -27482,11 +27485,63 @@ function calculateWeeklyStats(dailyStatsArray) {
         }, { store: !isDesktopFloatWindowCircularTimerStyleEnabled() || nextWidth <= compactWidth });
     }
 
+    function parseDesktopFloatWindowBounds(raw) {
+        try {
+            const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return Number.isFinite(value?.x) && Number.isFinite(value?.y)
+                ? {
+                    x: value.x,
+                    y: value.y,
+                    width: Number.isFinite(value.width) && value.width > 0 ? value.width : undefined,
+                    height: Number.isFinite(value.height) && value.height > 0 ? value.height : undefined,
+                }
+                : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    async function loadDesktopFloatWindowBounds() {
+        if (desktopFloatWindowBoundsLoaded) return desktopFloatWindowState.bounds;
+        if (!desktopFloatWindowBoundsLoadPromise) {
+            desktopFloatWindowBoundsLoadPromise = (async () => {
+                let savedBounds = null;
+                try {
+                    const saved = await __tomatoGetFileText(DESKTOP_FLOAT_BOUNDS_FILE_PATH);
+                    if (saved?.exists) savedBounds = parseDesktopFloatWindowBounds(saved.text);
+                } catch (e) {}
+                if (!savedBounds) {
+                    try {
+                        savedBounds = parseDesktopFloatWindowBounds(localStorage.getItem(DESKTOP_FLOAT_BOUNDS_STORAGE_KEY));
+                    } catch (e) {}
+                }
+                if (savedBounds) {
+                    desktopFloatWindowState.bounds = savedBounds;
+                    try { localStorage.setItem(DESKTOP_FLOAT_BOUNDS_STORAGE_KEY, JSON.stringify(savedBounds)); } catch (e) {}
+                }
+                desktopFloatWindowBoundsLoaded = true;
+                return desktopFloatWindowState.bounds;
+            })().finally(() => {
+                desktopFloatWindowBoundsLoadPromise = null;
+            });
+        }
+        return desktopFloatWindowBoundsLoadPromise;
+    }
+
     function saveDesktopFloatWindowBounds() {
         if (desktopFloatWindowDragState || !desktopFloatWindowState.bounds) return;
+        const snapshot = JSON.stringify(desktopFloatWindowState.bounds);
         try {
-            localStorage.setItem(DESKTOP_FLOAT_BOUNDS_STORAGE_KEY, JSON.stringify(desktopFloatWindowState.bounds));
+            localStorage.setItem(DESKTOP_FLOAT_BOUNDS_STORAGE_KEY, snapshot);
         } catch (e) {}
+        return __tomatoQueueFileWrite(DESKTOP_FLOAT_BOUNDS_FILE_PATH, async () => {
+            try {
+                if (!await __tomatoEnsureDir(PLUGIN_STORAGE_DIR)) return false;
+                return await __tomatoPutFileText(DESKTOP_FLOAT_BOUNDS_FILE_PATH, snapshot);
+            } catch (e) {
+                return false;
+            }
+        });
     }
 
     function setDesktopFloatWindowBounds(win, bounds, options = {}) {
@@ -29163,6 +29218,8 @@ window.__setTomatoFloatState = function (payload) {
         handleDesktopFloatWindowThemeMaybeChanged();
         const win = await ensureDesktopMinimizedFloatWindow();
         if (__tomatoDestroyed || !win || desktopFloatWindow !== win || win.isDestroyed()) return;
+        await loadDesktopFloatWindowBounds();
+        if (__tomatoDestroyed || desktopFloatWindow !== win || win.isDestroyed()) return;
         let visible = false;
         try { visible = !!win.isVisible?.(); } catch (e) {}
         if (!visible) positionDesktopMinimizedFloatWindow(win);
