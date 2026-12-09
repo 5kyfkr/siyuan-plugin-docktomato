@@ -1077,5 +1077,20 @@
   "timer.followDateScopeCurrent": "This occurrence only",
   "timer.followDateScopeFuture": "This and future occurrences",
   "timer.followDatePostponedDueDate": "This occurrence will be due on: {date}",
-  "timer.followDateRuleUnavailable": "Couldn't identify which repeat date to replace. Change this occurrence only, or edit the repeat rule in Task Horizon."
+  "timer.followDateRuleUnavailable": "Couldn't identify which repeat date to replace. Change this occurrence only, or edit the repeat rule in Task Horizon.",
+  "timer.topFocusDay": "Best focus day",
+  "timer.todayFocusDuration": "Today's focus time",
+  "timer.longestStreak": "Longest streak",
+  "timer.insightStreakValue": "{count} days",
+  "timer.averagePerSession": "Average focus session",
+  "timer.insightSessionsCount": "{count} focus sessions",
+  "timer.activeDailyAverage": "Active-day average {value}",
+  "timer.sessionsAndActiveAverage": "{count} sessions · {average} on active days",
+  "timer.goalAchievement30d": "30-day goal",
+  "timer.goalDaysProgress": "{count} / 30 days",
+  "timer.goalBenchmarkHint": "{days} days reached {threshold}. Your goal could better match your real rhythm.",
+  "timer.goalAlignedHint": "{days} days reached your goal. Your current target matches your real rhythm.",
+  "timer.viewDayRecords": "View that day",
+  "timer.distanceToGoal": "{value} to goal",
+  "timer.goalAchieved": "Goal reached"
 }

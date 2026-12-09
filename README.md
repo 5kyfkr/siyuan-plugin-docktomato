@@ -6,12 +6,24 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
-## 2.4.9 Release notes
+## 2.5.0 Release notes
 
-- The desktop floating timer remembers its last position and restores it after SiYuan restarts.
+- **Redesigned history and statistics**
+  - New history shell with a narrower sidebar and compact header, shared by Focus statistics, Routine statistics, and daily records. It follows the active SiYuan theme and adapts to desktop and mobile.
+  - The sidebar date field now opens the native date picker and prevents accidental manual edits.
+  - Focus statistics adds a 30-day insights strip: today's focus time, best focus day, longest streak, average session, and 30-day goal progress. **View that day** opens the matching daily records.
+  - The 30-day chart now aligns its target line with the axis ticks and adds horizontal guides.
+  - Daily records show the day summary above the record list, with clearer record icons and previous/next date navigation.
+  - Monthly, weekly, and daily tables expand to full height; pagination sits beside the table title.
+- Streamlined the statistics filter bar, header, and content spacing for a denser layout.
+- Fixed chart target/axis misalignment, history date sorting, and narrow-screen layout issues.
 
 <details>
 <summary>Previous updates (click to expand)</summary>
+
+## 2.4.9 Release notes
+
+- The desktop floating timer remembers its last position and restores it after SiYuan restarts.
 
 ## 2.4.8 Release notes
 

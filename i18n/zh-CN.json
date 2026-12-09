@@ -1077,5 +1077,20 @@
   "timer.followDateScopeCurrent": "仅延期本次",
   "timer.followDateScopeFuture": "本次及后续循环一起延期",
   "timer.followDatePostponedDueDate": "本次截止日将改为：{date}",
-  "timer.followDateRuleUnavailable": "无法确定要替换哪个重复日。可仅延期本次，或在任务管理器中调整循环规则。"
+  "timer.followDateRuleUnavailable": "无法确定要替换哪个重复日。可仅延期本次，或在任务管理器中调整循环规则。",
+  "timer.topFocusDay": "最高专注的一天",
+  "timer.todayFocusDuration": "今日专注时长",
+  "timer.longestStreak": "最长连续记录",
+  "timer.insightStreakValue": "{count} 天",
+  "timer.averagePerSession": "平均每段专注",
+  "timer.insightSessionsCount": "{count} 段专注",
+  "timer.activeDailyAverage": "活跃日均 {value}",
+  "timer.sessionsAndActiveAverage": "共 {count} 段，活跃日均 {average}",
+  "timer.goalAchievement30d": "30 天目标达成",
+  "timer.goalDaysProgress": "{count} / 30 天",
+  "timer.goalBenchmarkHint": "已有 {days} 天达到 {threshold}，目标可以更贴近你的真实节奏。",
+  "timer.goalAlignedHint": "已有 {days} 天达到目标，当前目标与真实节奏接近。",
+  "timer.viewDayRecords": "查看当天记录",
+  "timer.distanceToGoal": "距离目标 {value}",
+  "timer.goalAchieved": "已达成目标"
 }

@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.5.0更新内容
+
+- **历史记录与统计界面重构**
+  - 全新历史记录侧边栏和紧凑顶栏，统一专注统计、日常统计和每日记录；自动跟随思源主题，适配桌面与移动端。
+  - 侧边栏日期改为原生日期选择器，点击弹出日历，避免手动误输。
+  - 专注统计新增 30 天数据解读：今日专注时长、最高专注的一天、最长连续记录、平均每段专注和 30 天目标达成；可跳转查看当天记录。
+  - 30 天趋势图重新对齐目标虚线与纵轴刻度，并增加横向刻度线。
+  - 每日记录将当日统计摘要移到记录列表上方，记录图标和日期导航更清晰。
+  - 月/周/日统计表格完整展开，翻页控件移到标题右侧。
+- 压缩统计筛选栏、顶栏和内容间距，减少页面占用高度。
+- 修复历史日期排序、图表目标线与刻度错位及窄屏布局问题。
+
+### English
+
+- **Redesigned history and statistics**
+  - New history shell with a narrower sidebar and compact header, shared by Focus statistics, Routine statistics, and daily records. It follows the active SiYuan theme and adapts to desktop and mobile.
+  - The sidebar date field now opens the native date picker and prevents accidental manual edits.
+  - Focus statistics adds a 30-day insights strip: today's focus time, best focus day, longest streak, average session, and 30-day goal progress. **View that day** opens the matching daily records.
+  - The 30-day chart now aligns its target line with the axis ticks and adds horizontal guides.
+  - Daily records show the day summary above the record list, with clearer record icons and previous/next date navigation.
+  - Monthly, weekly, and daily tables expand to full height; pagination sits beside the table title.
+- Streamlined the statistics filter bar, header, and content spacing for a denser layout.
+- Fixed chart target/axis misalignment, history date sorting, and narrow-screen layout issues.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.4.9更新内容
 
 - 桌面悬浮窗会记住最后摆放的位置，重启思源后自动恢复。
@@ -7,9 +34,6 @@
 ### English
 
 - The desktop floating timer remembers its last position and restores it after SiYuan restarts.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.4.8更新内容
 

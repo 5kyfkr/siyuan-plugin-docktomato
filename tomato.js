@@ -21692,18 +21692,43 @@ function calculateWeeklyStats(dailyStatsArray) {
         const scrollMinWidth = enableHScroll ? (recentStats.length * ((minColumnWidth || 0) + 8) + 10) : 0;
         const maxFocusTime = Math.max(...recentStats.map(d => d.focusTime));
         const dailyTarget = userSettings.dailyFocusTargetMinutes || 180;
-        const getScaleMaxValue = (rawMax) => {
-            if (!rawMax || rawMax <= 0) return 0;
-            const absMax = Math.max(0, rawMax);
-            let step;
-            if (absMax <= 60) step = 15;
-            else if (absMax <= 180) step = 30;
-            else if (absMax <= 360) step = 60;
-            else step = 120;
-            return Math.ceil(absMax / step) * step;
+        const getScaleConfig = (rawMax) => {
+            const safeMax = Math.max(0, Number(rawMax) || 0);
+            if (safeMax <= 0) return { max: 0, step: 15, ticks: [0] };
+            const candidates = [15, 30, 60, 120, 180, 240];
+            let chosen = null;
+            for (const step of candidates) {
+                const max = Math.max(step, Math.ceil(safeMax / step) * step);
+                const count = Math.round(max / step);
+                if (count <= 7) {
+                    chosen = { step, max };
+                    break;
+                }
+            }
+            if (!chosen) {
+                const step = 240;
+                chosen = { step, max: Math.ceil(safeMax / step) * step };
+            }
+            const ticks = [];
+            for (let i = 0; i <= Math.round(chosen.max / chosen.step); i += 1) {
+                ticks.push(i * chosen.step);
+            }
+            return { ...chosen, ticks };
         };
-        const scaleMaxValue = getScaleMaxValue(Math.max(maxFocusTime, dailyTarget));
+        const scaleConfig = getScaleConfig(Math.max(maxFocusTime, dailyTarget));
+        const scaleMaxValue = scaleConfig.max;
+        const formatAxisValue = (value) => {
+            const minutes = Math.max(0, Number(value) || 0);
+            if (minutes <= 0) return '0m';
+            if (minutes >= 60) {
+                const hours = minutes / 60;
+                const text = Number.isInteger(hours) ? String(hours) : String(Math.round(hours * 100) / 100);
+                return `${text}h`;
+            }
+            return `${Math.round(minutes)}m`;
+        };
         const container = document.createElement('div');
+        container.className = 'tdh-card tdh-chart-card';
         container.style.cssText = `
             margin: 20px 0;
             padding: 20px;
@@ -21713,7 +21738,8 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
         
         const title = document.createElement('div');
-        title.textContent = __tt("timer.focusDurationOverTheLastDays");
+        title.className = 'tdh-card-title tdh-chart-title';
+        title.textContent = stripHistoryUiEmoji(__tt("timer.focusDurationOverTheLastDays"));
         title.style.cssText = `
             font-weight: bold;
             font-size: 16px;
@@ -21723,11 +21749,12 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
         container.appendChild(title);
         
-        const CHART_HEIGHT = 200;
+        const CHART_HEIGHT = isMobile ? 200 : 270;
         const X_AXIS_HEIGHT = 40;
         const CHART_PLOT_HEIGHT = CHART_HEIGHT - X_AXIS_HEIGHT;
 
         const chartContainer = document.createElement('div');
+        chartContainer.className = 'tdh-chart-stage';
         chartContainer.style.cssText = `
             display: flex;
             align-items: flex-end;
@@ -21739,9 +21766,12 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
         
         const yAxisOuter = document.createElement('div');
+        yAxisOuter.className = 'tdh-chart-yaxis';
         yAxisOuter.style.cssText = `
             display: flex;
             flex-direction: column;
+            flex: 0 0 38px;
+            width: 38px;
             height: 100%;
             margin-right: 10px;
             font-size: 11px;
@@ -21750,19 +21780,40 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         const yAxis = document.createElement('div');
         yAxis.style.cssText = `
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
+            position: relative;
             height: ${CHART_PLOT_HEIGHT}px;
         `;
         
         if (scaleMaxValue > 0) {
-            for (let i = 4; i >= 0; i--) {
-                const value = Math.round(scaleMaxValue * i / 4);
+            scaleConfig.ticks.forEach((value) => {
                 const label = document.createElement('div');
-                label.textContent = value > 60 ? `${formatHistoryStatNumber(value / 60)}h` : `${formatHistoryStatNumber(value)}m`;
-                label.style.cssText = `text-align: right;`;
+                const isTargetTick = dailyTarget > 0 && Math.abs(value - dailyTarget) < 0.5;
+                label.className = 'tdh-chart-ytick' + (isTargetTick ? ' is-target' : '');
+                label.textContent = formatAxisValue(value);
+                label.style.cssText = `
+                    position: absolute;
+                    right: 0;
+                    top: ${(1 - value / scaleMaxValue) * CHART_PLOT_HEIGHT}px;
+                    transform: translateY(-50%);
+                    text-align: right;
+                    pointer-events: none;
+                `;
                 yAxis.appendChild(label);
+            });
+            const targetHasTick = scaleConfig.ticks.some(value => Math.abs(value - dailyTarget) < 0.5);
+            if (dailyTarget > 0 && !targetHasTick && dailyTarget <= scaleMaxValue) {
+                const targetLabel = document.createElement('div');
+                targetLabel.className = 'tdh-chart-ytick is-target';
+                targetLabel.textContent = formatAxisValue(dailyTarget);
+                targetLabel.style.cssText = `
+                    position: absolute;
+                    right: 0;
+                    top: ${(1 - dailyTarget / scaleMaxValue) * CHART_PLOT_HEIGHT}px;
+                    transform: translateY(-50%);
+                    text-align: right;
+                    pointer-events: none;
+                `;
+                yAxis.appendChild(targetLabel);
             }
         }
         const yAxisSpacer = document.createElement('div');
@@ -21772,6 +21823,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         chartContainer.appendChild(yAxisOuter);
 
         const plotWrap = document.createElement('div');
+        plotWrap.className = 'tdh-chart-scroll';
         plotWrap.style.cssText = `
             flex: 1;
             display: flex;
@@ -21783,6 +21835,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
 
         const plotArea = document.createElement('div');
+        plotArea.className = 'tdh-chart-plot';
         plotArea.style.cssText = `
             height: ${CHART_PLOT_HEIGHT}px;
             display: flex;
@@ -21793,6 +21846,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
 
         const xAxis = document.createElement('div');
+        xAxis.className = 'tdh-chart-xaxis';
         xAxis.style.cssText = `
             height: ${X_AXIS_HEIGHT}px;
             display: flex;
@@ -21801,10 +21855,29 @@ function calculateWeeklyStats(dailyStatsArray) {
             ${enableHScroll ? `width: max-content; min-width: ${scrollMinWidth}px; padding-right: 10px;` : ''}
         `;
 
+        // ========== 添加横向刻度线，保证目标虚线与纵轴刻度共用同一坐标 ==========
+        if (scaleMaxValue > 0) {
+            scaleConfig.ticks.filter(value => value > 0).forEach((value) => {
+                const gridLine = document.createElement('div');
+                gridLine.className = 'tdh-chart-gridline';
+                gridLine.style.cssText = `
+                    position: absolute;
+                    left: 0;
+                    right: 0;
+                    bottom: ${(value / scaleMaxValue) * 100}%;
+                    height: 1px;
+                    pointer-events: none;
+                    z-index: 0;
+                `;
+                plotArea.appendChild(gridLine);
+            });
+        }
+
         // ========== 添加目标线（绘制在 plotArea 内，确保与柱状图基线一致） ==========
         if (dailyTarget > 0 && scaleMaxValue > 0) {
             const targetPercent = dailyTarget / scaleMaxValue;
             const targetLine = document.createElement('div');
+            targetLine.className = 'tdh-chart-target';
             targetLine.style.cssText = `
                 position: absolute;
                 left: 0;
@@ -21826,6 +21899,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         recentStats.forEach((day) => {
             const barContainer = document.createElement('div');
+            barContainer.className = 'tdh-chart-column';
             barContainer.style.cssText = `
                 ${enableHScroll ? `flex: 1 0 ${minColumnWidth}px; min-width: ${minColumnWidth}px;` : 'flex: 1;'}
                 display: flex;
@@ -21839,6 +21913,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
             const barHeight = scaleMaxValue > 0 ? (day.focusTime / scaleMaxValue * CHART_PLOT_HEIGHT) : 0;
             const bar = document.createElement('div');
+            bar.className = 'tdh-chart-bar';
             bar.style.cssText = `
                 width: 20px;
                 height: ${barHeight}px;
@@ -21848,6 +21923,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             `;
 
             const tooltip = document.createElement('div');
+            tooltip.className = 'tdh-chart-tooltip';
             tooltip.style.cssText = `
                 position: absolute;
                 bottom: 100%;
@@ -21881,6 +21957,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             plotArea.appendChild(barContainer);
 
             const dateLabel = document.createElement('div');
+            dateLabel.className = 'tdh-chart-xlabel';
             dateLabel.textContent = new Date(day.date).getDate();
             dateLabel.style.cssText = `
                 ${enableHScroll ? `flex: 1 0 ${minColumnWidth}px; min-width: ${minColumnWidth}px;` : 'flex: 1;'}
@@ -21933,6 +22010,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         const dateRange = `${thirtyDaysAgo.getFullYear()}/${(thirtyDaysAgo.getMonth() + 1)}/${thirtyDaysAgo.getDate()} - ${today.getFullYear()}/${(today.getMonth() + 1)}/${today.getDate()}`;
         
         const rangeLabel = document.createElement('div');
+        rangeLabel.className = 'tdh-chart-range';
         rangeLabel.textContent = __tt("timer.datescope", { dateRange: dateRange });
         rangeLabel.style.cssText = `font-size: 11px; color: var(--b3-theme-on-surface-light);`;
         legend.appendChild(rangeLabel);
@@ -21940,6 +22018,267 @@ function calculateWeeklyStats(dailyStatsArray) {
         container.appendChild(legend);
         
         return container;
+    }
+
+    function createHistoryInsightPanel(dailyStatsArray) {
+        if (!Array.isArray(dailyStatsArray) || dailyStatsArray.length === 0) return null;
+
+        const targetMinutes = Math.max(30, Math.round(Number(userSettings?.dailyFocusTargetMinutes) || 180));
+        const statsByDate = new Map();
+        dailyStatsArray.forEach((day) => {
+            const dateKey = String(day?.date || '');
+            if (/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) statsByDate.set(dateKey, day);
+        });
+
+        const days = [];
+        const anchor = new Date();
+        anchor.setHours(12, 0, 0, 0);
+        for (let offset = 29; offset >= 0; offset -= 1) {
+            const date = new Date(anchor);
+            date.setDate(date.getDate() - offset);
+            const dateKey = formatDateKey(date);
+            const day = statsByDate.get(dateKey);
+            days.push({
+                date: dateKey,
+                focusTime: Math.max(0, Number(day?.focusTime) || 0),
+                sessions: Math.max(0, Number(day?.tomatoCount) || 0) + Math.max(0, Number(day?.stopwatchCount) || 0),
+            });
+        }
+
+        const totalFocus = days.reduce((sum, day) => sum + day.focusTime, 0);
+        if (totalFocus <= 0) return null;
+
+        const totalSessions = days.reduce((sum, day) => sum + day.sessions, 0);
+        const activeDays = days.filter(day => day.focusTime > 0).length;
+        const activeDailyAverage = activeDays > 0 ? totalFocus / activeDays : 0;
+        const averageSession = totalSessions > 0 ? totalFocus / totalSessions : 0;
+        const peakDay = days.reduce((best, day) => (day.focusTime >= best.focusTime ? day : best), days[0]);
+        const achievedDays = days.filter(day => day.focusTime >= targetMinutes).length;
+
+        let longestStreak = 0;
+        let longestStart = '';
+        let longestEnd = '';
+        let currentStreak = 0;
+        let currentStart = '';
+        days.forEach((day) => {
+            if (day.focusTime > 0) {
+                if (currentStreak === 0) currentStart = day.date;
+                currentStreak += 1;
+                if (currentStreak > longestStreak) {
+                    longestStreak = currentStreak;
+                    longestStart = currentStart;
+                    longestEnd = day.date;
+                }
+            } else {
+                currentStreak = 0;
+                currentStart = '';
+            }
+        });
+
+        const locale = String(globalThis.__dockTomatoI18n?.locale || 'zh-CN').replace('_', '-');
+        const formatMonthDay = (dateKey) => {
+            const date = new Date(`${dateKey}T12:00:00`);
+            if (isNaN(date.getTime())) return dateKey;
+            return `${String(date.getMonth() + 1).padStart(2, '0')}.${String(date.getDate()).padStart(2, '0')}`;
+        };
+        const formatInsightDate = (dateKey) => {
+            const date = new Date(`${dateKey}T12:00:00`);
+            if (isNaN(date.getTime())) return dateKey;
+            let weekday = '';
+            try {
+                weekday = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(date);
+            } catch (e) {}
+            return weekday ? `${formatMonthDay(dateKey)} ${weekday}` : formatMonthDay(dateKey);
+        };
+        const formatInsightDuration = (minutes) => {
+            const rounded = Math.max(0, Math.round(Number(minutes) || 0));
+            if (rounded < 60) return __tt('timer.minutes4', { roundedMinutes: rounded });
+            const hours = Math.floor(rounded / 60);
+            const mins = rounded % 60;
+            return mins > 0
+                ? __tt('timer.hM', { hours: hours, mins: mins })
+                : __tt('timer.h2', { value1: hours });
+        };
+
+        const roundedBenchmark = Math.ceil(activeDailyAverage / 30) * 30;
+        const benchmarkMinutes = Math.max(30, Math.min(targetMinutes, roundedBenchmark || targetMinutes));
+        const benchmarkDays = days.filter(day => day.focusTime >= benchmarkMinutes).length;
+        const benchmarkReachedGoal = benchmarkMinutes >= targetMinutes;
+
+        const card = document.createElement('aside');
+        card.className = 'tdh-card tdh-insight-card';
+        // 内边距必须固定为 0。移动端通用的 .tdh-card padding 会覆盖样式表规则，
+        // 这里用内联 important 保证模块不会被撑出灰色背景边。
+        card.style.setProperty('padding', '0', 'important');
+
+        const todayStats = days[days.length - 1];
+        const todaySection = document.createElement('div');
+        todaySection.className = 'tdh-insight-section tdh-insight-section--today';
+        const todayLabel = document.createElement('div');
+        todayLabel.className = 'tdh-insight-label';
+        todayLabel.textContent = __tt('timer.todayFocusDuration');
+        const todayLine = document.createElement('div');
+        todayLine.className = 'tdh-insight-peak-line';
+        const todayValue = document.createElement('strong');
+        todayValue.className = 'tdh-insight-value';
+        todayValue.textContent = formatInsightDuration(todayStats.focusTime);
+        todayLine.appendChild(todayValue);
+        const todayMeta = document.createElement('div');
+        todayMeta.className = 'tdh-insight-meta';
+        todayMeta.textContent = [
+            todayStats.focusTime >= targetMinutes
+                ? __tt('timer.goalAchieved')
+                : __tt('timer.distanceToGoal', { value: formatInsightDuration(targetMinutes - todayStats.focusTime) }),
+            __tt('timer.insightSessionsCount', { count: todayStats.sessions }),
+        ].join(' · ');
+        todaySection.appendChild(todayLabel);
+        todaySection.appendChild(todayLine);
+        todaySection.appendChild(todayMeta);
+        card.appendChild(todaySection);
+
+        const peakSection = document.createElement('div');
+        peakSection.className = 'tdh-insight-section tdh-insight-section--peak';
+        const peakLabel = document.createElement('div');
+        peakLabel.className = 'tdh-insight-label';
+        peakLabel.textContent = __tt('timer.topFocusDay');
+        const peakLine = document.createElement('div');
+        peakLine.className = 'tdh-insight-peak-line';
+        const peakValue = document.createElement('strong');
+        peakValue.className = 'tdh-insight-value';
+        peakValue.textContent = formatInsightDuration(peakDay.focusTime);
+        const peakDate = document.createElement('span');
+        peakDate.className = 'tdh-insight-date';
+        peakDate.textContent = formatInsightDate(peakDay.date);
+        peakLine.appendChild(peakValue);
+        peakLine.appendChild(peakDate);
+        const peakMeta = document.createElement('div');
+        peakMeta.className = 'tdh-insight-meta';
+        const peakMetaParts = [
+            peakDay.focusTime >= targetMinutes
+                ? __tt('timer.goalAchieved')
+                : __tt('timer.distanceToGoal', { value: formatInsightDuration(targetMinutes - peakDay.focusTime) }),
+            __tt('timer.insightSessionsCount', { count: peakDay.sessions }),
+        ];
+        peakMeta.textContent = peakMetaParts.join(' · ');
+        const peakLink = document.createElement('button');
+        peakLink.type = 'button';
+        peakLink.className = 'tdh-insight-link';
+        peakLink.textContent = __tt('timer.viewDayRecords');
+        const peakArrow = document.createElement('span');
+        peakArrow.setAttribute('aria-hidden', 'true');
+        peakArrow.textContent = '→';
+        peakLink.appendChild(peakArrow);
+        peakLink.onclick = () => {
+            const pageId = getHistoryPageIdForDate(peakDay.date);
+            if (pageId) showPage(pageId);
+        };
+        peakSection.appendChild(peakLabel);
+        peakSection.appendChild(peakLine);
+        peakSection.appendChild(peakMeta);
+        peakSection.appendChild(peakLink);
+        card.appendChild(peakSection);
+
+        const makeSection = (labelText, valueText, metaText) => {
+            const section = document.createElement('div');
+            section.className = 'tdh-insight-section';
+            const label = document.createElement('div');
+            label.className = 'tdh-insight-label';
+            label.textContent = labelText;
+            const row = document.createElement('div');
+            row.className = 'tdh-insight-row';
+            const value = document.createElement('strong');
+            value.className = 'tdh-insight-value';
+            value.textContent = valueText;
+            row.appendChild(value);
+            section.appendChild(label);
+            section.appendChild(row);
+            if (metaText) {
+                const meta = document.createElement('div');
+                meta.className = 'tdh-insight-meta';
+                meta.textContent = metaText;
+                section.appendChild(meta);
+            }
+            return section;
+        };
+
+        card.appendChild(makeSection(
+            __tt('timer.longestStreak'),
+            __tt('timer.insightStreakValue', { count: longestStreak }),
+            longestStreak > 0
+                ? `${formatMonthDay(longestStart)} ${__tt('timer.to')} ${formatMonthDay(longestEnd)}`
+                : ''
+        ));
+
+        card.appendChild(makeSection(
+            __tt('timer.averagePerSession'),
+            formatInsightDuration(averageSession),
+            __tt('timer.sessionsAndActiveAverage', {
+                count: totalSessions,
+                average: formatInsightDuration(activeDailyAverage),
+            })
+        ));
+
+        const goalSection = document.createElement('div');
+        goalSection.className = 'tdh-insight-section tdh-insight-section--goal';
+        const goalHead = document.createElement('div');
+        goalHead.className = 'tdh-insight-goal-head';
+        const goalLabel = document.createElement('div');
+        goalLabel.className = 'tdh-insight-label';
+        goalLabel.textContent = __tt('timer.goalAchievement30d');
+        const goalCount = document.createElement('span');
+        goalCount.className = 'tdh-insight-goal-count';
+        goalCount.textContent = __tt('timer.goalDaysProgress', { count: achievedDays });
+        goalHead.appendChild(goalLabel);
+        goalHead.appendChild(goalCount);
+        const progress = document.createElement('div');
+        progress.className = 'tdh-insight-progress';
+        progress.setAttribute('role', 'progressbar');
+        progress.setAttribute('aria-valuemin', '0');
+        progress.setAttribute('aria-valuemax', '30');
+        progress.setAttribute('aria-valuenow', String(achievedDays));
+        const progressFill = document.createElement('span');
+        progressFill.style.width = `${Math.min(100, Math.round((achievedDays / 30) * 100))}%`;
+        progress.appendChild(progressFill);
+        const goalHint = document.createElement('p');
+        goalHint.className = 'tdh-insight-hint';
+        goalHint.textContent = benchmarkReachedGoal
+            ? __tt('timer.goalAlignedHint', { days: achievedDays })
+            : __tt('timer.goalBenchmarkHint', {
+                days: benchmarkDays,
+                threshold: formatInsightDuration(benchmarkMinutes),
+            });
+        goalSection.appendChild(goalHead);
+        goalSection.appendChild(progress);
+        goalSection.appendChild(goalHint);
+        card.appendChild(goalSection);
+
+        return card;
+    }
+
+    function stripHistoryUiEmoji(text) {
+        return String(text == null ? '' : text)
+            .replace(/^[^0-9A-Za-z\u4e00-\u9fff]+/, '')
+            .trim();
+    }
+
+    function getHistoryPageUiLabel(pageId) {
+        const page = String(pageId || '');
+        if (page === 'summary') return stripHistoryUiEmoji(__tt('timer.focusStatistics'));
+        if (page === 'routine') return stripHistoryUiEmoji(__tt('timer.routineStatistics'));
+        if (page === 'today') return __tt('timer.today');
+        if (page === 'yesterday') return __tt('timer.yesterday');
+        if (page === 'day-before-yesterday') return __tt('timer.twoDaysAgo');
+        if (/^\d{4}-\d{2}-\d{2}$/.test(page)) return page;
+        return stripHistoryUiEmoji(__tt('timer.pomodorohistory'));
+    }
+
+    function updateHistoryHeaderHeading(pageId) {
+        const heading = document.getElementById('tdh-history-page-heading');
+        if (!heading) return;
+        const label = getHistoryPageUiLabel(pageId);
+        heading.textContent = label;
+        const contentArea = document.getElementById('tomy-tomato-history-content');
+        if (contentArea && label) contentArea.setAttribute('aria-label', label);
     }
 
     async function showHistoryDialog(targetPage = 'summary') {
@@ -22149,6 +22488,10 @@ function calculateWeeklyStats(dailyStatsArray) {
             } catch (err) {}
         };
         editorLabel.appendChild(editorToggle);
+        const editorSwitchTrack = document.createElement('span');
+        editorSwitchTrack.className = 'tdh-switch-track';
+        editorSwitchTrack.setAttribute('aria-hidden', 'true');
+        editorLabel.appendChild(editorSwitchTrack);
         editorLabel.appendChild(document.createTextNode(__tt("timer.editmode")));
         editorRow.appendChild(editorLabel);
         topBar.appendChild(editorRow);
@@ -22164,27 +22507,93 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         const pageButtons = document.createElement('div');
         pageButtons.id = 'tomy-tomato-page-buttons';
-        pageButtons.style.cssText = `display: flex; gap: 6px; justify-content: center; margin-bottom: 4px; flex-wrap: wrap; ${isMobile ? 'margin-top: 4px;' : ''}`;
-
-        topBar.appendChild(pageButtons);
+        pageButtons.className = 'tdh-nav';
 
         const contentArea = document.createElement('div');
         contentArea.id = 'tomy-tomato-history-content';
-        // 移动端适配：占满剩余空间
-        if (isMobile) {
-            contentArea.style.cssText = `
-                padding: 16px; overflow-y: auto; flex: 1;
-                font-size: 14px; position: relative;
-            `;
-        } else {
-            contentArea.style.cssText = `
-                padding: 16px; overflow-y: auto; flex: 1; max-height: calc(85vh - 116px);
-                font-size: 13px; position: relative;
-            `;
-        }
+        contentArea.className = 'tdh-content';
+        contentArea.tabIndex = -1;
 
-        dialog.appendChild(topBar);
-        dialog.appendChild(contentArea);
+        // 重建历史记录外壳：视觉层替换，事件、页面渲染与数据逻辑仍沿用原实现。
+        dialog.className = 'tdh-dialog';
+        dialog.dataset.mobile = isMobile ? '1' : '0';
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
+        dialog.setAttribute('aria-label', __tt('timer.pomodorohistory'));
+
+        const shellRail = document.createElement('aside');
+        shellRail.className = 'tdh-rail';
+        shellRail.setAttribute('aria-label', __tt('timer.viewHistory'));
+
+        const shellBrand = document.createElement('div');
+        shellBrand.className = 'tdh-brand';
+        title.className = 'tdh-brand-title';
+        title.removeAttribute('style');
+        shellBrand.appendChild(title);
+        const brandKicker = document.createElement('div');
+        brandKicker.className = 'tdh-brand-kicker';
+        brandKicker.textContent = stripHistoryUiEmoji(__tt('timer.viewHistory'));
+        shellBrand.appendChild(brandKicker);
+        shellRail.appendChild(shellBrand);
+
+        pageButtons.removeAttribute('style');
+        shellRail.appendChild(pageButtons);
+
+        const shellRailFooter = document.createElement('div');
+        shellRailFooter.className = 'tdh-rail-footer';
+        editorRow.className = 'tdh-rail-edit';
+        editorRow.removeAttribute('style');
+        editorLabel.className = 'tdh-switch-label';
+        editorLabel.removeAttribute('style');
+        editorToggle.className = 'tdh-switch-input';
+        editorToggle.removeAttribute('style');
+        shellRailFooter.appendChild(editorRow);
+        shellRail.appendChild(shellRailFooter);
+
+        const shellMain = document.createElement('main');
+        shellMain.className = 'tdh-main';
+
+        const shellHeader = document.createElement('header');
+        shellHeader.className = 'tdh-header';
+        const shellHeading = document.createElement('div');
+        shellHeading.className = 'tdh-header-context';
+        const shellHeadingDot = document.createElement('span');
+        shellHeadingDot.className = 'tdh-header-dot';
+        shellHeadingDot.setAttribute('aria-hidden', 'true');
+        const shellHeadingText = document.createElement('h1');
+        shellHeadingText.id = 'tdh-history-page-heading';
+        shellHeadingText.className = 'tdh-header-title';
+        shellHeadingText.textContent = getHistoryPageUiLabel(targetPage);
+        shellHeading.appendChild(shellHeadingDot);
+        shellHeading.appendChild(shellHeadingText);
+
+        const shellActions = document.createElement('div');
+        shellActions.className = 'tdh-header-actions';
+        clearBtn.className = 'tdh-btn tdh-btn-danger';
+        clearBtn.removeAttribute('style');
+        audioSettingsBtn.className = 'tdh-btn tdh-btn-quiet';
+        audioSettingsBtn.removeAttribute('style');
+        closeBtn.className = 'tdh-btn tdh-btn-secondary';
+        closeBtn.removeAttribute('style');
+        shellActions.appendChild(clearBtn);
+        shellActions.appendChild(audioSettingsBtn);
+        shellActions.appendChild(closeBtn);
+
+        shellHeader.appendChild(shellHeading);
+        shellHeader.appendChild(shellActions);
+        shellMain.appendChild(shellHeader);
+        contentArea.removeAttribute('style');
+        shellMain.appendChild(contentArea);
+        dialog.removeAttribute('style');
+        dialog.style.position = 'fixed';
+        dialog.style.top = '50%';
+        dialog.style.left = '50%';
+        dialog.style.transform = 'translate(-50%, -50%)';
+        dialog.style.zIndex = '2147483646';
+        dialog.style.pointerEvents = 'auto';
+        dialog.appendChild(shellRail);
+        dialog.appendChild(shellMain);
+
         document.body.appendChild(backdrop);
         document.body.appendChild(dialog);
 
@@ -22240,26 +22649,21 @@ function calculateWeeklyStats(dailyStatsArray) {
         if (dateList.length > 0) {
             // 日历类型日期选择器
             const dateInputContainer = document.createElement('div');
-            dateInputContainer.style.cssText = `
-                position: relative; display: flex; align-items: center; min-width: 100px;
-            `;
+            dateInputContainer.className = 'tdh-date-picker';
             
             const dateInput = document.createElement('input');
             dateInput.type = 'date';
-            dateInput.style.cssText = `
-                padding: 3px 6px; border: 1px solid var(--b3-theme-surface-light); border-radius: 4px;
-                background: var(--b3-theme-background); color: var(--b3-theme-on-background);
-                font-size: 12px; cursor: pointer; width: 100%; min-width: 115px;
-                letter-spacing: 0.5px;
-            `;
+            dateInput.className = 'tdh-rail-date-input';
+            dateInput.inputMode = 'none';
             
-            // 如果当前显示的是某个日期，设置输入框的值
-            if (historyState.currentPage && historyState.currentPage.match(/^\d{4}-\d{2}-\d{2}$/)) {
-                dateInput.value = historyState.currentPage;
+            // 显示当前页面对应的日期；只读通过键盘拦截和 showPicker 实现。
+            const currentPageDate = getHistoryPageDateKey(historyState.currentPage);
+            if (currentPageDate) {
+                dateInput.value = currentPageDate;
             }
             
             // 限制日期范围（只在有数据的日期范围内）
-            const sortedDates = dateList.sort((a, b) => new Date(a) - new Date(b));
+            const sortedDates = dateList.slice().sort((a, b) => new Date(a) - new Date(b));
             if (sortedDates.length > 0) {
                 dateInput.min = sortedDates[0];
                 dateInput.max = sortedDates[sortedDates.length - 1];
@@ -22271,21 +22675,38 @@ function calculateWeeklyStats(dailyStatsArray) {
                     showPage(selectedDate);
                 } else {
                     // 如果选择的日期没有数据，恢复到当前显示的日期
-                    if (historyState.currentPage && historyState.currentPage.match(/^\d{4}-\d{2}-\d{2}$/)) {
-                        dateInput.value = historyState.currentPage;
-                    } else {
-                        dateInput.value = '';
-                    }
+                    dateInput.value = getHistoryPageDateKey(historyState.currentPage) || '';
                     if (selectedDate && !dateList.includes(selectedDate)) {
                         showToastDialog(__tt("timer.notice"), __tt("timer.noPomodoroRecordsOn", { selectedDate: selectedDate }), 'info');
                     }
                 }
             };
             
-            // 当用户聚焦时显示日历，模糊时检查是否需要显示提示
-            dateInput.onfocus = () => {
-                // 正常显示日历
-            };
+            // 只通过原生日期弹出层选择，避免键盘输入分段修改年月日。
+            dateInput.addEventListener('click', (event) => {
+                if (typeof dateInput.showPicker !== 'function') return;
+                try {
+                    dateInput.showPicker();
+                    event.preventDefault();
+                } catch (e) {}
+            });
+            dateInput.addEventListener('paste', (event) => {
+                event.preventDefault();
+            });
+            dateInput.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    try {
+                        if (typeof dateInput.showPicker === 'function') dateInput.showPicker();
+                    } catch (e) {}
+                    return;
+                }
+                if (event.key === 'Tab' || event.key === 'Escape') return;
+                event.preventDefault();
+            });
+            dateInput.addEventListener('wheel', (event) => {
+                event.preventDefault();
+            }, { passive: false });
             
             dateInputContainer.appendChild(dateInput);
             pageButtons.appendChild(dateInputContainer);
@@ -22294,34 +22715,11 @@ function calculateWeeklyStats(dailyStatsArray) {
 
     function createPageButton(text, pageId, isActive) {
         const button = document.createElement('button');
-        button.textContent = text;
+        button.type = 'button';
+        button.textContent = stripHistoryUiEmoji(text);
         button.dataset.page = pageId;
-        button.style.cssText = `
-            padding: 6px 10px;
-            background: ${isActive ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface)'};
-            color: ${isActive ? 'white' : 'var(--b3-theme-on-background)'};
-            border: 1px solid ${isActive ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface-light)'};
-            border-radius: 4px;
-            cursor: pointer;
-            font-size: 12px;
-            min-width: 70px;
-            font-weight: ${isActive ? 'bold' : 'normal'};
-            box-shadow: ${isActive ? '0 1px 3px rgba(0,0,0,0.2)' : 'none'};
-            transition: all 0.2s;
-        `;
-        
-        button.onmouseenter = () => {
-            if (!isActive) {
-                button.style.background = 'var(--b3-theme-surface-light)';
-                button.style.transform = 'translateY(-1px)';
-            }
-        };
-        button.onmouseleave = () => {
-            if (!isActive) {
-                button.style.background = 'var(--b3-theme-surface)';
-                button.style.transform = 'translateY(0)';
-            }
-        };
+        button.className = 'tdh-nav-btn' + (isActive ? ' is-active' : '');
+        if (isActive) button.setAttribute('aria-current', 'page');
         
         button.onclick = () => {
             showPage(pageId);
@@ -22337,6 +22735,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             pageId = isDayLike ? cur : 'today';
         }
         historyState.currentPage = pageId;
+        updateHistoryHeaderHeading(pageId);
         
         const contentArea = document.getElementById('tomy-tomato-history-content');
         if (!contentArea) return;
@@ -22345,7 +22744,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         contentArea.innerHTML = '';
 
         const contentWrapper = document.createElement('div');
-        contentWrapper.style.cssText = `position: relative; z-index: 1;`;
+        contentWrapper.className = 'tdh-content-inner';
         
         if (pageId === 'summary') {
             showSummaryPage(contentWrapper);
@@ -22370,59 +22769,79 @@ function calculateWeeklyStats(dailyStatsArray) {
         contentArea.appendChild(contentWrapper);
     }
 
-    function navigateToPage(direction) {
-        const { currentPage, dateList } = historyState;
-        let nextPageId = currentPage;
-        
-        if (currentPage === 'summary') {
-            if (direction === 1 && dateList.length > 0) {
-                nextPageId = dateList[0];
-            }
-        } else {
-            const currentIndex = dateList.indexOf(currentPage);
-            if (currentIndex !== -1) {
-                const nextIndex = currentIndex + direction;
-                if (nextIndex >= 0 && nextIndex < dateList.length) {
-                    nextPageId = dateList[nextIndex];
-                } else if (nextIndex < 0) {
-                    nextPageId = 'summary';
-                }
-            } else {
-                const specialPages = ['today', 'yesterday', 'day-before-yesterday'];
-                const currentIndex = specialPages.indexOf(currentPage);
-                
-                if (currentIndex !== -1) {
-                    if (direction === 1) {
-                        if (currentIndex < specialPages.length - 1) {
-                            nextPageId = specialPages[currentIndex + 1];
-                        } else if (dateList.length > 0) {
-                            const today = formatDateKey(new Date());
-                            const yesterday = formatDateKey(new Date(Date.now() - 86400000));
-                            const dayBefore = formatDateKey(new Date(Date.now() - 172800000));
-                            
-                            for (let date of dateList) {
-                                if (date !== today && date !== yesterday && date !== dayBefore) {
-                                    nextPageId = date;
-                                    break;
-                                }
-                            }
-                        }
-                    } else {
-                        nextPageId = 'summary';
-                    }
-                }
-            }
+    function getHistoryPageDateKey(pageId) {
+        const page = String(pageId || '');
+        if (page === 'today') return formatDateKey(new Date());
+        if (page === 'yesterday') return formatDateKey(new Date(Date.now() - 86400000));
+        if (page === 'day-before-yesterday') return formatDateKey(new Date(Date.now() - 172800000));
+        return /^\d{4}-\d{2}-\d{2}$/.test(page) ? page : null;
+    }
+
+    function getHistoryPageIdForDate(dateKey) {
+        const date = String(dateKey || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+        const today = formatDateKey(new Date());
+        const yesterday = formatDateKey(new Date(Date.now() - 86400000));
+        const dayBefore = formatDateKey(new Date(Date.now() - 172800000));
+        if (date === today) return 'today';
+        if (date === yesterday) return 'yesterday';
+        if (date === dayBefore) return 'day-before-yesterday';
+        return date;
+    }
+
+    function shiftHistoryDateKey(dateKey, days) {
+        try {
+            const date = new Date(`${dateKey}T12:00:00`);
+            if (isNaN(date.getTime())) return null;
+            date.setDate(date.getDate() + days);
+            return formatDateKey(date);
+        } catch (e) {
+            return null;
         }
-        
-        if (nextPageId !== currentPage) {
+    }
+
+    function getAdjacentHistoryPage(pageId, direction) {
+        const current = String(pageId || '');
+        const dir = Number(direction) === 1 ? 1 : -1;
+        const dateList = Array.isArray(historyState?.dateList) ? historyState.dateList : [];
+        if (!current) return null;
+        if (current === 'summary') {
+            return dir === 1 && dateList.length > 0 ? dateList[0] : null;
+        }
+
+        const currentDate = getHistoryPageDateKey(current);
+        if (!currentDate) return null;
+        const adjacentDate = shiftHistoryDateKey(currentDate, dir);
+        if (!adjacentDate) return null;
+
+        const today = formatDateKey(new Date());
+        if (adjacentDate > today) return null;
+        const oldestDate = dateList.length > 0 ? dateList[dateList.length - 1] : null;
+        if (oldestDate && adjacentDate < oldestDate) return null;
+        return getHistoryPageIdForDate(adjacentDate);
+    }
+
+    function navigateToPage(direction) {
+        const currentPage = historyState?.currentPage;
+        const nextPageId = getAdjacentHistoryPage(currentPage, direction);
+        if (nextPageId && nextPageId !== currentPage) {
             showPage(nextPageId);
         }
     }
 
     function showSummaryPage(container) {
         const { filteredRecords, allRecords, dateList } = historyState;
+
+        const pageIntro = document.createElement('div');
+        pageIntro.className = 'tdh-page-head';
+        const pageTitle = document.createElement('h2');
+        pageTitle.className = 'tdh-page-title';
+        pageTitle.textContent = getHistoryPageUiLabel('summary');
+        pageIntro.appendChild(pageTitle);
+        container.appendChild(pageIntro);
         
         const headerContainer = document.createElement('div');
+        headerContainer.className = 'tdh-summary-toolbar';
         headerContainer.style.cssText = `
             display: flex;
             align-items: center;
@@ -22430,32 +22849,15 @@ function calculateWeeklyStats(dailyStatsArray) {
             margin-bottom: 12px;
         `;
         
-        const prevButton = document.createElement('button');
-        prevButton.id = 'tomy-tomato-prev-page-summary';
-        prevButton.innerHTML = '◀';
-        prevButton.style.cssText = `
-            width: 30px; height: 30px; border-radius: 50%; background: var(--b3-theme-surface);
-            color: var(--b3-theme-on-background); border: 1px solid var(--b3-theme-surface-light);
-            cursor: pointer; display: flex; align-items: center; justify-content: center;
-            font-size: 16px; opacity: 0.8; transition: all 0.2s; flex-shrink: 0;
-        `;
-        prevButton.onmouseenter = () => {
-            prevButton.style.opacity = '1';
-            prevButton.style.background = 'var(--b3-theme-surface-light)';
-        };
-        prevButton.onmouseleave = () => {
-            prevButton.style.opacity = '0.8';
-            prevButton.style.background = 'var(--b3-theme-surface)';
-        };
-        prevButton.onclick = () => navigateToPage(-1);
-        
         const configContainer = document.createElement('div');
+        configContainer.className = 'tdh-filter-chips';
         configContainer.style.cssText = `
             display: flex; flex-wrap: wrap; gap: 12px; justify-content: center;
             align-items: center; flex: 1; margin: 0 10px;
         `;
         
         const showBreakLabel = document.createElement('label');
+        showBreakLabel.className = 'tdh-filter-chip';
         showBreakLabel.style.cssText = `
             display: flex; align-items: center; gap: 6px; cursor: pointer;
             font-size: 12px; white-space: nowrap;
@@ -22478,6 +22880,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         configContainer.appendChild(showBreakLabel);
         
         const groupLabel = document.createElement('label');
+        groupLabel.className = 'tdh-filter-chip';
         groupLabel.style.cssText = `
             display: flex; align-items: center; gap: 6px; cursor: pointer;
             font-size: 12px; white-space: nowrap;
@@ -22501,6 +22904,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         // 删除无需确认设置
         const deleteConfirmLabel = document.createElement('label');
+        deleteConfirmLabel.className = 'tdh-filter-chip';
         deleteConfirmLabel.style.cssText = `
             display: flex; align-items: center; gap: 6px; cursor: pointer;
             font-size: 12px; white-space: nowrap;
@@ -22519,6 +22923,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         configContainer.appendChild(deleteConfirmLabel);
         
         const hideShortLabel = document.createElement('label');
+        hideShortLabel.className = 'tdh-filter-chip';
         hideShortLabel.style.cssText = `
             display: flex; align-items: center; gap: 6px; cursor: pointer;
             font-size: 12px; white-space: nowrap;
@@ -22540,38 +22945,17 @@ function calculateWeeklyStats(dailyStatsArray) {
         hideShortLabel.appendChild(document.createTextNode(__tt("timer.doNotRecordSessionsShorterThanMinute")));
         configContainer.appendChild(hideShortLabel);
         
-        const nextButton = document.createElement('button');
-        nextButton.id = 'tomy-tomato-next-page-summary';
-        nextButton.innerHTML = '▶';
-        nextButton.style.cssText = `
-            width: 30px; height: 30px; border-radius: 50%; background: var(--b3-theme-surface);
-            color: var(--b3-theme-on-background); border: 1px solid var(--b3-theme-surface-light);
-            cursor: pointer; display: flex; align-items: center; justify-content: center;
-            font-size: 16px; opacity: 0.8; transition: all 0.2s; flex-shrink: 0;
-        `;
-        nextButton.onmouseenter = () => {
-            nextButton.style.opacity = '1';
-            nextButton.style.background = 'var(--b3-theme-surface-light)';
-        };
-        nextButton.onmouseleave = () => {
-            nextButton.style.opacity = '0.8';
-            nextButton.style.background = 'var(--b3-theme-surface)';
-        };
-        nextButton.onclick = () => navigateToPage(1);
-        
-        headerContainer.appendChild(prevButton);
         headerContainer.appendChild(configContainer);
-        headerContainer.appendChild(nextButton);
         container.appendChild(headerContainer);
 
         if (filteredRecords.length === 0) {
             const empty = document.createElement('div');
+            empty.className = 'tdh-empty';
             empty.textContent = __tt("timer.noSessionsYetStartYourFirstPomodoro");
             empty.style.textAlign = 'center';
             empty.style.opacity = '0.6';
             empty.style.padding = '40px 0';
             container.appendChild(empty);
-            updateSummaryPageNavButtons();
             return;
         }
 
@@ -22601,6 +22985,10 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         // ✅ v7.0 修复：始终显示过滤器，即使无数据
         if (dailyStatsArray && dailyStatsArray.length > 0) {
+            const insights = createHistoryInsightPanel(dailyStatsArray);
+            if (insights) {
+                container.appendChild(insights);
+            }
             const chart = createFocusTimeChart(dailyStatsArray);
             if (chart) {
                 container.appendChild(chart);
@@ -22638,8 +23026,6 @@ function calculateWeeklyStats(dailyStatsArray) {
             `;
             container.appendChild(noDataMsg);
         }
-        
-        updateSummaryPageNavButtons();
     }
 
     function getRoutineStatsDateRange(rangeKey) {
@@ -22956,7 +23342,7 @@ function calculateWeeklyStats(dailyStatsArray) {
                 break: 0,
                 total: unrecordedMinutes,
                 buttons: [],
-                color: '#BDBDBD'
+                color: 'var(--b3-theme-on-surface-light, #BDBDBD)'
             });
         }
 
@@ -23003,6 +23389,7 @@ function calculateWeeklyStats(dailyStatsArray) {
     function createRoutinePieChartCard(titleText, items, totalMinutes) {
         const isMobile = isMobileDevice();
         const card = document.createElement('div');
+        card.className = 'tdh-card tdh-chart-card tdh-pie-card';
         card.style.cssText = `
             padding: 14px;
             background: var(--b3-theme-surface);
@@ -23010,6 +23397,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             border-radius: 10px;
         `;
         const title = document.createElement('div');
+        title.className = 'tdh-card-title';
         title.textContent = titleText;
         title.style.cssText = 'font-weight:600;color:var(--b3-theme-on-background);margin-bottom:10px;';
         card.appendChild(title);
@@ -23023,8 +23411,10 @@ function calculateWeeklyStats(dailyStatsArray) {
         }
 
         const wrap = document.createElement('div');
+        wrap.className = 'tdh-pie-wrap';
         wrap.style.cssText = 'display:flex;gap:14px;align-items:center;flex-wrap:wrap;';
         const pie = document.createElement('div');
+        pie.className = 'tdh-pie';
         pie.style.cssText = `
             width: ${isMobile ? 140 : 160}px;
             height: ${isMobile ? 140 : 160}px;
@@ -23048,6 +23438,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         pie.style.background = `conic-gradient(${parts.join(',')})`;
 
         const legend = document.createElement('div');
+        legend.className = 'tdh-pie-legend';
         legend.style.cssText = `flex:1;min-width:${isMobile ? 0 : 200}px;`;
         const legendList = document.createElement('div');
         legendList.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
@@ -23097,18 +23488,22 @@ function calculateWeeklyStats(dailyStatsArray) {
         const includeUnrecorded = routineStatsState?.includeUnrecorded !== false;
 
         const header = document.createElement('div');
+        header.className = 'tdh-routine-head';
         header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;';
         const title = document.createElement('div');
-        title.innerHTML = `<div style="font-weight:700;font-size:16px;color:var(--b3-theme-on-background);">${__tt("timer.routineStatistics")}</div>
-<div style="font-size:12px;color:var(--b3-theme-on-surface-light);margin-top:2px;">${__tt("timer.timeByRoutineButtonUnmatchedSessionsAppearUnderOther")}</div>`;
+        title.className = 'tdh-routine-title-block';
+        title.innerHTML = `<div class="tdh-page-title">${getHistoryPageUiLabel('routine')}</div>
+<div class="tdh-page-sub">${__tt("timer.timeByRoutineButtonUnmatchedSessionsAppearUnderOther")}</div>`;
         header.appendChild(title);
 
         const rangeBar = document.createElement('div');
+        rangeBar.className = 'tdh-range-bar';
         rangeBar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;';
         const mkRangeBtn = (key, text) => {
             const active = (routineStatsState?.selectionType || 'preset') === 'preset' && (routineStatsState?.range || 'today') === key;
             const b = document.createElement('button');
             b.textContent = text;
+            b.className = 'tdh-range-btn' + (active ? ' is-active' : '');
             b.style.cssText = `
                 padding: 6px 10px;
                 background: ${active ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface)'};
@@ -23136,6 +23531,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         container.appendChild(header);
 
         const controlPanel = document.createElement('div');
+        controlPanel.className = 'tdh-filter-panel tdh-routine-controls';
         controlPanel.style.cssText = `
             margin-bottom: 12px;
             padding: 12px;
@@ -23152,6 +23548,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         const mkLabel = (text) => {
             const t = document.createElement('div');
+            t.className = 'tdh-panel-label';
             t.textContent = text;
             t.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);white-space:nowrap;';
             return t;
@@ -23160,6 +23557,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         const mkInput = (type, value) => {
             const input = document.createElement('input');
             input.type = type;
+            input.className = 'tdh-input tdh-routine-date-input';
             input.value = value || '';
             input.style.cssText = `
                 padding: 6px 10px;
@@ -23183,6 +23581,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             : range.end;
         const rangeLabel = mkLabel(__tt("timer.datescope2"));
         const rangeInputs = document.createElement('div');
+        rangeInputs.className = 'tdh-filter-row';
         rangeInputs.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
         const rangeStartInput = mkInput('date', rangeStartValue);
         const rangeEndInput = mkInput('date', rangeEndValue);
@@ -23234,26 +23633,8 @@ function calculateWeeklyStats(dailyStatsArray) {
         rangeInputs.appendChild(rangeSep);
         rangeInputs.appendChild(rangeEndInput);
 
-        const resetBtn = document.createElement('button');
-        resetBtn.textContent = __tt("timer.useAPresetRange");
-        resetBtn.style.cssText = `
-            padding: 6px 10px;
-            background: var(--b3-theme-surface);
-            color: var(--b3-theme-on-background);
-            border: 1px solid var(--b3-theme-surface-light);
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 12px;
-            min-height: 30px;
-            white-space: nowrap;
-        `;
-        resetBtn.onclick = () => {
-            routineStatsState.selectionType = 'preset';
-            const contentArea = document.getElementById('tomy-tomato-history-content');
-            if (contentArea) showPage('routine');
-        };
-
         const toggleLabel = document.createElement('label');
+        toggleLabel.className = 'tdh-filter-chip';
         toggleLabel.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;font-size:12px;color:var(--b3-theme-on-background);';
         const toggle = document.createElement('input');
         toggle.type = 'checkbox';
@@ -23270,11 +23651,11 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         controlPanel.appendChild(rangeLabel);
         controlPanel.appendChild(rangeInputs);
-        controlPanel.appendChild(resetBtn);
         controlPanel.appendChild(toggleLabel);
         container.appendChild(controlPanel);
 
         const sub = document.createElement('div');
+        sub.className = 'tdh-range-summary';
         sub.style.cssText = 'margin-bottom:12px;color:var(--b3-theme-on-surface-light);font-size:12px;';
         sub.textContent = __tt("timer.range", { label: range.label, start: range.start, value3: range.end !== range.start ? ' ~ ' + range.end : '' });
         container.appendChild(sub);
@@ -23282,9 +23663,11 @@ function calculateWeeklyStats(dailyStatsArray) {
         const stats = calculateRoutineGroupStats(filteredRecords, range.start, range.end, rangeTotalMinutes, includeUnrecorded);
 
         const cardsRow = document.createElement('div');
+        cardsRow.className = 'tdh-kpi-grid';
         cardsRow.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:12px;';
         const mkCard = (label, minutes) => {
             const c = document.createElement('div');
+            c.className = 'tdh-kpi-card';
             c.style.cssText = 'padding:12px 14px;border-radius:10px;background:var(--b3-theme-surface);border:1px solid var(--b3-theme-surface-light);';
             c.innerHTML = `<div style="font-size:12px;color:var(--b3-theme-on-surface-light);">${label}</div>
 <div style="font-size:18px;font-weight:700;color:var(--b3-theme-on-background);margin-top:4px;">${formatFocusTime(minutes)}</div>`;
@@ -23300,21 +23683,24 @@ function calculateWeeklyStats(dailyStatsArray) {
         container.appendChild(cardsRow);
 
         const charts = document.createElement('div');
+        charts.className = 'tdh-chart-grid';
         charts.style.cssText = `display:grid;grid-template-columns:repeat(auto-fit,minmax(${isMobile ? 260 : 320}px,1fr));gap:12px;margin-bottom:12px;`;
         charts.appendChild(createRoutinePieChartCard(__tt("timer.focusdistributionPomodoroFocusstopwatch"), stats.focusPie, stats.totalFocus));
         charts.appendChild(createRoutinePieChartCard(__tt("timer.restdistributionCountdownFocusstopwatch"), stats.breakPie, stats.totalBreak));
         if (includeUnrecorded) {
             charts.appendChild(createRoutinePieChartCard(__tt("timer.timeBreakdownIncludingUnrecordedTime"), [
-                { id: 'focus_total', label: __tt("timer.focus"), value: stats.totalFocus, color: '#43A047' },
-                { id: 'break_total', label: __tt("timer.rest"), value: stats.totalBreak, color: '#1E88E5' },
-                { id: 'unrecorded', label: __tt("timer.unrecordedTime"), value: stats.unrecordedMinutes, color: '#BDBDBD' }
+                { id: 'focus_total', label: __tt("timer.focus"), value: stats.totalFocus, color: 'var(--b3-theme-primary, #43A047)' },
+                { id: 'break_total', label: __tt("timer.rest"), value: stats.totalBreak, color: 'var(--b3-card-success-color, #1E88E5)' },
+                { id: 'unrecorded', label: __tt("timer.unrecordedTime"), value: stats.unrecordedMinutes, color: 'var(--b3-theme-on-surface-light, #BDBDBD)' }
             ], stats.rangeTotalMinutes));
         }
         container.appendChild(charts);
 
         const table = document.createElement('div');
+        table.className = 'tdh-card tdh-group-card';
         table.style.cssText = `padding:${isMobile ? 12 : 14}px;background:var(--b3-theme-surface);border:1px solid var(--b3-theme-surface-light);border-radius:10px;${isMobile ? 'overflow-x:hidden;' : ''}`;
         const tableTitle = document.createElement('div');
+        tableTitle.className = 'tdh-card-title';
         tableTitle.textContent = __tt("timer.groupDetails");
         tableTitle.style.cssText = 'font-weight:600;color:var(--b3-theme-on-background);margin-bottom:10px;';
         table.appendChild(tableTitle);
@@ -23326,6 +23712,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             table.appendChild(empty);
         } else {
             const headerRow = document.createElement('div');
+            headerRow.className = 'tdh-group-row tdh-group-head';
             headerRow.style.cssText = `display:grid;grid-template-columns:minmax(${isMobile ? 80 : 140}px,1fr) ${isMobile ? 48 : 86}px ${isMobile ? 48 : 86}px ${isMobile ? 48 : 86}px ${isMobile ? 40 : 66}px;gap:${isMobile ? 4 : 8}px;padding:8px 0;border-bottom:1px solid var(--b3-theme-surface-light);font-size:${isMobile ? 10 : 12}px;color:var(--b3-theme-on-surface-light);`;
             headerRow.innerHTML = `<div>${__tt("kernel.group")}</div><div style="text-align:right;">${__tt("timer.focus")}</div><div style="text-align:right;">${__tt("timer.rest")}</div><div style="text-align:right;">${__tt("timer.total")}</div><div style="text-align:right;">${__tt("timer.share")}</div>`;
             table.appendChild(headerRow);
@@ -23344,6 +23731,7 @@ function calculateWeeklyStats(dailyStatsArray) {
                 const expandable = Array.isArray(row.buttons) && row.buttons.length > 0 && !String(row.id || '').startsWith('__other_');
                 const expanded = !!routineStatsState?.expandedGroups?.[row.id];
                 const r = document.createElement('div');
+                r.className = 'tdh-group-row';
                 r.style.cssText = `display:grid;grid-template-columns:minmax(${isMobile ? 80 : 140}px,1fr) ${isMobile ? 48 : 86}px ${isMobile ? 48 : 86}px ${isMobile ? 48 : 86}px ${isMobile ? 40 : 66}px;gap:${isMobile ? 4 : 8}px;padding:8px 0;border-bottom:1px dashed var(--b3-theme-surface-light);align-items:center;`;
                 if (expandable) r.style.cursor = 'pointer';
                 const left = document.createElement('div');
@@ -23465,6 +23853,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
     function createTimeRangeFilter() {
         const filterContainer = document.createElement('div');
+        filterContainer.className = 'tdh-filter-panel';
         filterContainer.style.cssText = `
             margin-bottom: 16px;
             padding: 12px;
@@ -23474,15 +23863,18 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
         
         const filterLabel = document.createElement('div');
+        filterLabel.className = 'tdh-panel-label';
         filterLabel.textContent = __tt("timer.timeRangeFilter");
         filterLabel.style.cssText = `font-weight: bold; margin-bottom: 8px; color: var(--b3-theme-on-background);`;
         filterContainer.appendChild(filterLabel);
         
         const filterSelectContainer = document.createElement('div');
+        filterSelectContainer.className = 'tdh-filter-row';
         filterSelectContainer.style.cssText = `display: flex; align-items: center; gap: 8px;`;
         
         const filterSelect = document.createElement('select');
         filterSelect.id = 'tomy-tomato-time-filter';
+        filterSelect.className = 'tdh-select';
         filterSelect.style.cssText = `
             padding: 6px 12px; border: 1px solid var(--b3-theme-surface-light); border-radius: 4px;
             background: var(--b3-theme-background); color: var(--b3-theme-on-background);
@@ -23500,7 +23892,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             enabledFocusGroups.forEach(group => {
                 const groupOption = document.createElement('option');
                 groupOption.value = group.id;
-                groupOption.textContent = `🎯 ${group.name}`;
+                groupOption.textContent = stripHistoryUiEmoji(group.name);
                 groupOption.selected = statsState.currentGroupId === group.id;
                 filterSelect.appendChild(groupOption);
             });
@@ -23527,7 +23919,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             if (contentArea) {
                 contentArea.innerHTML = '';
                 const contentWrapper = document.createElement('div');
-                contentWrapper.style.cssText = `position: relative; z-index: 1;`;
+                contentWrapper.className = 'tdh-content-inner';
                 showSummaryPage(contentWrapper);
                 contentArea.appendChild(contentWrapper);
             }
@@ -23536,6 +23928,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         filterSelectContainer.appendChild(filterSelect);
         
         const focusSettingsBtn = document.createElement('button');
+        focusSettingsBtn.className = 'tdh-btn tdh-btn-quiet';
         focusSettingsBtn.textContent = __tt("timer.timescopesettings");
         focusSettingsBtn.style.cssText = `
             padding: 6px 12px; background: var(--b3-theme-surface); color: var(--b3-theme-on-background);
@@ -23551,6 +23944,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         // ========== 专注目标时间设定 ==========
         const targetContainer = document.createElement('div');
+        targetContainer.className = 'tdh-target-row';
         targetContainer.style.cssText = `
             margin-top: 12px;
             padding-top: 12px;
@@ -23561,6 +23955,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
         
         const targetLabel = document.createElement('label');
+        targetLabel.className = 'tdh-target-label';
         targetLabel.textContent = __tt("timer.focustarget");
         targetLabel.style.cssText = `
             font-weight: bold;
@@ -23572,6 +23967,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         // 输入框容器
         const inputWrapper = document.createElement('div');
+        inputWrapper.className = 'tdh-target-input';
         inputWrapper.style.cssText = `
             display: flex;
             align-items: center;
@@ -23585,6 +23981,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         targetInput.step = '0.5';
         const currentHours = (userSettings.dailyFocusTargetMinutes || 180) / 60;
         targetInput.value = currentHours % 1 === 0 ? currentHours : currentHours.toFixed(1);
+        targetInput.className = 'tdh-input';
         targetInput.style.cssText = `
             flex: 1;
             padding: 6px 10px;
@@ -23599,6 +23996,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         const targetUnit = document.createElement('span');
         targetUnit.textContent = __tt("timer.h3");
+        targetUnit.className = 'tdh-unit';
         targetUnit.style.cssText = `
             padding: 6px 10px;
             background: var(--b3-theme-surface);
@@ -23613,9 +24011,9 @@ function calculateWeeklyStats(dailyStatsArray) {
         targetInput.oninput = () => {
             const value = parseFloat(targetInput.value);
             if (isNaN(value) || value <= 0) {
-                targetInput.style.borderColor = '#F44336';
+                targetInput.style.borderColor = 'var(--b3-theme-error, #F44336)';
             } else {
-                targetInput.style.borderColor = '#4CAF50';
+                targetInput.style.borderColor = 'var(--b3-card-success-color, #4CAF50)';
             }
         };
         
@@ -23638,7 +24036,7 @@ function calculateWeeklyStats(dailyStatsArray) {
                 if (contentArea) {
                     contentArea.innerHTML = '';
                     const contentWrapper = document.createElement('div');
-                    contentWrapper.style.cssText = `position: relative; z-index: 1;`;
+                    contentWrapper.className = 'tdh-content-inner';
                     showSummaryPage(contentWrapper);
                     contentArea.appendChild(contentWrapper);
                 }
@@ -23662,6 +24060,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         targetContainer.appendChild(inputWrapper);
 
         const timelineBtn = document.createElement('button');
+        timelineBtn.className = 'tdh-btn tdh-btn-quiet';
         timelineBtn.innerHTML = __tt("timer.timelinesettings");
         timelineBtn.title = __tt("timer.configureTheFullDayTimelineAtTheBottom");
         timelineBtn.style.cssText = `
@@ -23692,6 +24091,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         const monthlyStats = calculateMonthlyStats(dailyStatsArray);
         
         const container = document.createElement('div');
+        container.className = 'tdh-card tdh-table-card';
         container.style.cssText = `
             margin-top: 20px;
             padding: 16px;
@@ -23702,6 +24102,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 标题区域（包含折叠按钮）
         const titleRow = document.createElement('div');
+        titleRow.className = 'tdh-card-head';
         titleRow.style.cssText = `
             display: flex;
             align-items: center;
@@ -23711,7 +24112,8 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
 
         const title = document.createElement('div');
-        title.textContent = __tt("timer.monthlyStatistics");
+        title.className = 'tdh-card-title';
+        title.textContent = stripHistoryUiEmoji(__tt("timer.monthlyStatistics"));
         title.style.cssText = `
             font-weight: bold;
             font-size: 16px;
@@ -23722,6 +24124,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 折叠按钮
         const toggleBtn = document.createElement('button');
+        toggleBtn.className = 'tdh-fold-btn';
         toggleBtn.innerHTML = '▼';
         toggleBtn.title = __tt("timer.collapseExpand");
         toggleBtn.style.cssText = `
@@ -23743,6 +24146,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 内容区域
         const content = document.createElement('div');
+        content.className = 'tdh-card-body';
 
         toggleBtn.onclick = () => {
             if (content.style.display === 'none') {
@@ -23759,6 +24163,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         if (monthlyStats.length === 0) {
             const empty = document.createElement('div');
+            empty.className = 'tdh-empty tdh-empty-sm';
             empty.textContent = __tt("timer.noMonthlyStatisticsYet");
             empty.style.textAlign = 'center';
             empty.style.opacity = '0.6';
@@ -23766,12 +24171,13 @@ function calculateWeeklyStats(dailyStatsArray) {
             content.appendChild(empty);
         } else {
             const monthlyTable = document.createElement('div');
+            monthlyTable.className = 'tdh-table-scroll';
             monthlyTable.style.cssText = `
                 font-size: 12px;
                 margin-bottom: 10px;
                 overflow-x: auto;
-                max-height: 350px;
-                overflow-y: auto;
+                max-height: none;
+                overflow-y: visible;
             `;
             
             let tableHTML = `
@@ -23792,8 +24198,8 @@ function calculateWeeklyStats(dailyStatsArray) {
             monthlyStats.forEach((month, index) => {
                 const bgColor = index % 2 === 0 ? 'var(--b3-theme-background)' : 'var(--b3-theme-surface-light)';
                 const completionRate = month.tomatoPlanned > 0 ? Math.round((month.tomatoActual / month.tomatoPlanned) * 100) : 0;
-                const actualColor = completionRate >= 100 ? '#4CAF50' : (completionRate >= 80 ? '#FF9800' : '#F44336');
-                const focusColor = month.focusTime >= 1200 ? '#4CAF50' : (month.focusTime >= 600 ? '#FF9800' : '#F44336');
+                const actualColor = completionRate >= 100 ? 'var(--b3-card-success-color, #4CAF50)' : (completionRate >= 80 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
+                const focusColor = month.focusTime >= 1200 ? 'var(--b3-card-success-color, #4CAF50)' : (month.focusTime >= 600 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
                 
                 tableHTML += `
                     <div style="display: grid; grid-template-columns: 80px repeat(9, 1fr); gap: 5px; padding: 8px; background: ${bgColor}; border-bottom: 1px solid var(--b3-theme-surface-light); min-width: 880px;">
@@ -23826,6 +24232,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         const weeklyStats = calculateWeeklyStats(dailyStatsArray);
         
         const container = document.createElement('div');
+        container.className = 'tdh-card tdh-table-card';
         container.style.cssText = `
             margin-top: 20px;
             padding: 16px;
@@ -23836,6 +24243,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 标题区域（包含折叠按钮）
         const titleRow = document.createElement('div');
+        titleRow.className = 'tdh-card-head';
         titleRow.style.cssText = `
             display: flex;
             align-items: center;
@@ -23845,7 +24253,8 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
 
         const title = document.createElement('div');
-        title.textContent = __tt("timer.weeklyStatisticsMondaySunday");
+        title.className = 'tdh-card-title';
+        title.textContent = stripHistoryUiEmoji(__tt("timer.weeklyStatisticsMondaySunday"));
         title.style.cssText = `
             font-weight: bold;
             font-size: 16px;
@@ -23856,6 +24265,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 折叠按钮
         const toggleBtn = document.createElement('button');
+        toggleBtn.className = 'tdh-fold-btn';
         toggleBtn.innerHTML = '▼';
         toggleBtn.title = __tt("timer.collapseExpand");
         toggleBtn.style.cssText = `
@@ -23877,6 +24287,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 内容区域
         const content = document.createElement('div');
+        content.className = 'tdh-card-body';
 
         toggleBtn.onclick = () => {
             if (content.style.display === 'none') {
@@ -23888,11 +24299,15 @@ function calculateWeeklyStats(dailyStatsArray) {
             }
         };
 
-        titleRow.appendChild(toggleBtn);
+        const headerActions = document.createElement('div');
+        headerActions.className = 'tdh-card-head-actions';
+        headerActions.appendChild(toggleBtn);
+        titleRow.appendChild(headerActions);
         container.appendChild(titleRow);
 
         if (weeklyStats.length === 0) {
             const empty = document.createElement('div');
+            empty.className = 'tdh-empty tdh-empty-sm';
             empty.textContent = __tt("timer.noWeeklyStatisticsYet");
             empty.style.textAlign = 'center';
             empty.style.opacity = '0.6';
@@ -23900,6 +24315,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             content.appendChild(empty);
         } else {
             const weeklyTable = document.createElement('div');
+            weeklyTable.className = 'tdh-table-scroll';
             weeklyTable.style.cssText = `
                 font-size: 12px;
                 margin-bottom: 10px;
@@ -23912,6 +24328,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             
             // 分页控件容器
             const paginationContainer = document.createElement('div');
+            paginationContainer.className = 'tdh-pagination';
             paginationContainer.style.cssText = `
                 display: flex;
                 align-items: center;
@@ -23924,6 +24341,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             `;
             
             const prevBtn = document.createElement('button');
+            prevBtn.className = 'tdh-page-btn';
             prevBtn.innerHTML = '◀';
             prevBtn.style.cssText = `
                 padding: 4px 10px;
@@ -23937,12 +24355,14 @@ function calculateWeeklyStats(dailyStatsArray) {
             prevBtn.disabled = currentPage <= 1;
             
             const pageInfo = document.createElement('span');
+            pageInfo.className = 'tdh-page-info';
             pageInfo.style.cssText = `
                 font-size: 12px;
                 color: var(--b3-theme-on-surface);
             `;
             
             const nextBtn = document.createElement('button');
+            nextBtn.className = 'tdh-page-btn';
             nextBtn.innerHTML = '▶';
             nextBtn.style.cssText = `
                 padding: 4px 10px;
@@ -23958,10 +24378,11 @@ function calculateWeeklyStats(dailyStatsArray) {
             paginationContainer.appendChild(prevBtn);
             paginationContainer.appendChild(pageInfo);
             paginationContainer.appendChild(nextBtn);
-            weeklyTable.appendChild(paginationContainer);
+            titleRow.insertBefore(paginationContainer, headerActions);
             
             // 表格容器
             const tableContainer = document.createElement('div');
+            tableContainer.className = 'tdh-data-grid';
             tableContainer.style.cssText = `
                 max-height: none;
                 overflow-y: visible;
@@ -23993,8 +24414,8 @@ function calculateWeeklyStats(dailyStatsArray) {
                     const realIndex = startIdx + idx;
                     const bgColor = realIndex % 2 === 0 ? 'var(--b3-theme-background)' : 'var(--b3-theme-surface-light)';
                     const completionRate = week.tomatoPlanned > 0 ? Math.round((week.tomatoActual / week.tomatoPlanned) * 100) : 0;
-                    const actualColor = completionRate >= 100 ? '#4CAF50' : (completionRate >= 80 ? '#FF9800' : '#F44336');
-                    const focusColor = week.focusTime >= 300 ? '#4CAF50' : (week.focusTime >= 150 ? '#FF9800' : '#F44336');
+                    const actualColor = completionRate >= 100 ? 'var(--b3-card-success-color, #4CAF50)' : (completionRate >= 80 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
+                    const focusColor = week.focusTime >= 300 ? 'var(--b3-card-success-color, #4CAF50)' : (week.focusTime >= 150 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
                     
                     currentTableHTML += `
                         <div style="display: grid; grid-template-columns: 120px repeat(9, 1fr); gap: 5px; padding: 8px; background: ${bgColor}; border-bottom: 1px solid var(--b3-theme-surface-light); min-width: 880px;">
@@ -24051,6 +24472,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         if (!dailyStatsArray || dailyStatsArray.length === 0) return null;
         
         const container = document.createElement('div');
+        container.className = 'tdh-card tdh-table-card';
         container.style.cssText = `
             margin-top: 20px;
             padding: 16px;
@@ -24061,6 +24483,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 标题区域（包含折叠按钮）
         const titleRow = document.createElement('div');
+        titleRow.className = 'tdh-card-head';
         titleRow.style.cssText = `
             display: flex;
             align-items: center;
@@ -24070,7 +24493,8 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
 
         const title = document.createElement('div');
-        title.textContent = __tt("timer.dailyDetails");
+        title.className = 'tdh-card-title';
+        title.textContent = stripHistoryUiEmoji(__tt("timer.dailyDetails"));
         title.style.cssText = `
             font-weight: bold;
             font-size: 16px;
@@ -24081,6 +24505,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 折叠按钮
         const toggleBtn = document.createElement('button');
+        toggleBtn.className = 'tdh-fold-btn';
         toggleBtn.innerHTML = '▼';
         toggleBtn.title = __tt("timer.collapseExpand");
         toggleBtn.style.cssText = `
@@ -24102,6 +24527,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 内容区域
         const content = document.createElement('div');
+        content.className = 'tdh-card-body';
 
         toggleBtn.onclick = () => {
             if (content.style.display === 'none') {
@@ -24113,10 +24539,14 @@ function calculateWeeklyStats(dailyStatsArray) {
             }
         };
 
-        titleRow.appendChild(toggleBtn);
+        const headerActions = document.createElement('div');
+        headerActions.className = 'tdh-card-head-actions';
+        headerActions.appendChild(toggleBtn);
+        titleRow.appendChild(headerActions);
         container.appendChild(titleRow);
 
         const dailyTable = document.createElement('div');
+        dailyTable.className = 'tdh-table-scroll';
         dailyTable.style.cssText = `
             font-size: 12px;
             margin-bottom: 10px;
@@ -24129,6 +24559,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         // 分页控件容器
         const paginationContainer = document.createElement('div');
+        paginationContainer.className = 'tdh-pagination';
         paginationContainer.style.cssText = `
             display: flex;
             align-items: center;
@@ -24141,6 +24572,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
         
         const prevBtn = document.createElement('button');
+        prevBtn.className = 'tdh-page-btn';
         prevBtn.innerHTML = '◀';
         prevBtn.style.cssText = `
             padding: 4px 10px;
@@ -24154,12 +24586,14 @@ function calculateWeeklyStats(dailyStatsArray) {
         prevBtn.disabled = currentPage <= 1;
         
         const pageInfo = document.createElement('span');
+        pageInfo.className = 'tdh-page-info';
         pageInfo.style.cssText = `
             font-size: 12px;
             color: var(--b3-theme-on-surface);
         `;
         
         const nextBtn = document.createElement('button');
+        nextBtn.className = 'tdh-page-btn';
         nextBtn.innerHTML = '▶';
         nextBtn.style.cssText = `
             padding: 4px 10px;
@@ -24175,10 +24609,11 @@ function calculateWeeklyStats(dailyStatsArray) {
         paginationContainer.appendChild(prevBtn);
         paginationContainer.appendChild(pageInfo);
         paginationContainer.appendChild(nextBtn);
-        dailyTable.appendChild(paginationContainer);
+        titleRow.insertBefore(paginationContainer, headerActions);
         
         // 表格容器
         const tableContainer = document.createElement('div');
+        tableContainer.className = 'tdh-data-grid';
         tableContainer.style.cssText = `
             max-height: none;
             overflow-y: visible;
@@ -24215,8 +24650,8 @@ function calculateWeeklyStats(dailyStatsArray) {
                 const realIndex = startIdx + idx;
                 const bgColor = realIndex % 2 === 0 ? 'var(--b3-theme-background)' : 'var(--b3-theme-surface-light)';
                 const completionRate = day.tomatoPlanned > 0 ? Math.round((day.tomatoActual / day.tomatoPlanned) * 100) : 0;
-                const actualColor = completionRate >= 100 ? '#4CAF50' : (completionRate >= 80 ? '#FF9800' : '#F44336');
-                const focusColor = day.focusTime >= 60 ? '#4CAF50' : (day.focusTime >= 30 ? '#FF9800' : '#F44336');
+                const actualColor = completionRate >= 100 ? 'var(--b3-card-success-color, #4CAF50)' : (completionRate >= 80 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
+                const focusColor = day.focusTime >= 60 ? 'var(--b3-card-success-color, #4CAF50)' : (day.focusTime >= 30 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
                 
                 currentTableHTML += `
                     <div style="display: grid; grid-template-columns: 90px repeat(9, 1fr); gap: 5px; padding: 8px; background: ${bgColor}; border-bottom: 1px solid var(--b3-theme-surface-light); min-width: 980px; cursor: pointer;"
@@ -24266,19 +24701,6 @@ function calculateWeeklyStats(dailyStatsArray) {
         container.appendChild(content);
         
         return container;
-    }
-
-    function updateSummaryPageNavButtons() {
-        const prevButton = document.getElementById('tomy-tomato-prev-page-summary');
-        const nextButton = document.getElementById('tomy-tomato-next-page-summary');
-        const { dateList } = historyState;
-        
-        if (prevButton && nextButton) {
-            const hasNext = dateList.length > 0;
-            
-            prevButton.style.display = 'none';
-            nextButton.style.display = hasNext ? 'flex' : 'none';
-        }
     }
 
     function showHistoryEditorPage(container, dateKey) {
@@ -24388,23 +24810,29 @@ function calculateWeeklyStats(dailyStatsArray) {
         const records = getAllRecords();
 
         const header = document.createElement('div');
+        header.className = 'tdh-editor-head';
         header.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom: 12px; flex-wrap: wrap;';
         const left = document.createElement('div');
+        left.className = 'tdh-editor-head-left';
         left.style.cssText = 'display:flex; align-items:center; gap:8px; flex-wrap: wrap;';
         const dateText = document.createElement('div');
-        dateText.textContent = `📅 ${selectedDate}`;
+        dateText.className = 'tdh-editor-date';
+        dateText.textContent = selectedDate;
         dateText.style.cssText = 'font-size: 13px; font-weight: 700; opacity: 0.95;';
         left.appendChild(dateText);
         header.appendChild(left);
 
         const right = document.createElement('div');
+        right.className = 'tdh-editor-actions';
         right.style.cssText = 'display:flex; align-items:center; gap:8px; flex-wrap: wrap; justify-content:flex-end;';
         const tip = document.createElement('div');
+        tip.className = 'tdh-editor-tip';
         tip.textContent = __tt("timer.selectARoutineThenClickAnEmptyTimelineArea");
         tip.style.cssText = 'font-size: 12px; opacity: 0.75;';
         right.appendChild(tip);
         undoBtn = document.createElement('button');
         undoBtn.type = 'button';
+        undoBtn.className = 'tdh-btn tdh-btn-quiet tdh-editor-undo';
         undoBtn.textContent = __tt("timer.undo");
         undoBtn.style.cssText = 'padding: 6px 10px; border-radius: 8px; border: 1px solid var(--b3-theme-surface-light); background: var(--b3-theme-surface); color: var(--b3-theme-on-background); font-size: 12px;';
         right.appendChild(undoBtn);
@@ -24413,11 +24841,14 @@ function calculateWeeklyStats(dailyStatsArray) {
         container.appendChild(header);
 
         const layout = document.createElement('div');
+        layout.className = 'tdh-editor-layout';
         layout.style.cssText = `display: flex; align-items: ${isMobile ? 'stretch' : 'flex-start'}; gap: 12px; flex-direction: ${isMobile ? 'column' : 'row'};`;
         container.appendChild(layout);
         const main = document.createElement('div');
+        main.className = 'tdh-editor-main';
         main.style.cssText = `flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; ${isMobile ? 'width: 100%;' : ''}`;
         const side = document.createElement('div');
+        side.className = 'tdh-editor-side';
         side.style.cssText = `${isMobile ? 'width: 100%;' : 'width: 260px; flex: 0 0 auto;'} display: flex; flex-direction: column; gap: 10px;`;
         layout.appendChild(main);
         layout.appendChild(side);
@@ -24442,13 +24873,16 @@ function calculateWeeklyStats(dailyStatsArray) {
         historyState.editorFillMinutes = fillMinutes;
 
         const sideCard = document.createElement('div');
+        sideCard.className = 'tdh-card tdh-editor-side-card';
         sideCard.style.cssText = 'border: 1px solid var(--b3-theme-surface-light); border-radius: 10px; padding: 10px; background: var(--b3-theme-background);';
         const sideTitle = document.createElement('div');
+        sideTitle.className = 'tdh-card-title';
         sideTitle.textContent = __tt("timer.routines");
         sideTitle.style.cssText = 'font-size: 13px; font-weight: 600; margin-bottom: 8px;';
         sideCard.appendChild(sideTitle);
 
         const buttonList = document.createElement('div');
+        buttonList.className = 'tdh-routine-options';
         buttonList.style.cssText = 'display:flex; flex-direction: column; gap: 8px; max-height: 280px; overflow: auto;';
         try {
             const savedTop = Number(historyState?.editorRoutineListScrollTop);
@@ -24491,6 +24925,7 @@ function calculateWeeklyStats(dailyStatsArray) {
                 ? '#9E9E9E'
                 : ((typeof cfg?.color === 'string' && cfg.color.trim()) ? cfg.color.trim() : null);
             item.type = 'button';
+            item.className = 'tdh-routine-option' + (isActive ? ' is-active' : '');
             item.style.cssText = `
                 display: flex;
                 align-items: center;
@@ -24600,11 +25035,13 @@ function calculateWeeklyStats(dailyStatsArray) {
         sideCard.appendChild(buttonList);
 
         const fillRow = document.createElement('div');
+        fillRow.className = 'tdh-editor-fill';
         fillRow.style.cssText = 'margin-top: 10px;';
         const fillLabel = document.createElement('div');
         fillLabel.textContent = __tt("timer.recordDurationMinutes", { fillMinutes: fillMinutes });
         fillLabel.style.cssText = 'font-size: 12px; opacity: 0.85; margin-bottom: 6px;';
         const fillSlider = document.createElement('input');
+        fillSlider.className = 'tdh-range';
         fillSlider.type = 'range';
         fillSlider.min = '1';
         fillSlider.max = '180';
@@ -24631,13 +25068,16 @@ function calculateWeeklyStats(dailyStatsArray) {
         side.appendChild(sideCard);
 
         const timelineCard = document.createElement('div');
+        timelineCard.className = 'tdh-card tdh-editor-timeline-card';
         timelineCard.style.cssText = `border: 1px solid var(--b3-theme-surface-light); border-radius: 10px; padding: ${isMobile ? 8 : 10}px; background: var(--b3-theme-background); width: 100%; box-sizing: border-box;`;
         const timelineTitle = document.createElement('div');
+        timelineTitle.className = 'tdh-card-title tdh-editor-timeline-title';
         timelineTitle.textContent = isMobile ? __tt("timer.calendarTimelineHoldAndDragRecordsToAdjustTap") : __tt("timer.calendarTimelineDragRecordsToAdjustClickEmptySpace");
         timelineTitle.style.cssText = 'font-size: 12px; opacity: 0.85; margin-bottom: 8px;';
         timelineCard.appendChild(timelineTitle);
         const timelineScroll = document.createElement('div');
         timelineScroll.id = 'tomy-history-editor-timeline-scroll';
+        timelineScroll.className = 'tdh-editor-timeline-scroll';
         timelineScroll.style.cssText = `border-radius: 10px; border: 1px solid var(--b3-theme-surface-light); overflow: auto; max-height: 520px; background: var(--b3-theme-surface); width: 100%; box-sizing: border-box;`;
         try {
             const savedTop = Number(historyState?.editorTimelineScrollTop);
@@ -24653,10 +25093,13 @@ function calculateWeeklyStats(dailyStatsArray) {
             }, { passive: true });
         } catch (e) {}
         const timelineWrap = document.createElement('div');
+        timelineWrap.className = 'tdh-editor-timeline-wrap';
         timelineWrap.style.cssText = `display: flex; gap: ${isMobile ? 6 : 10}px; padding: ${isMobile ? 8 : 10}px; min-width: ${isMobile ? '0' : '420px'}; width: 100%; box-sizing: border-box;`;
         const timeCol = document.createElement('div');
+        timeCol.className = 'tdh-editor-time-col';
         timeCol.style.cssText = `width: ${isMobile ? 40 : 48}px; flex: 0 0 auto; position: relative; height: 1440px;`;
         const timeline = document.createElement('div');
+        timeline.className = 'tdh-editor-timeline';
         timeline.style.cssText = `flex: 1; min-width: ${isMobile ? 0 : 260}px; position: relative; height: 1440px; border-radius: 10px; background: var(--b3-theme-background); overflow: hidden; cursor: crosshair;`;
         timelineWrap.appendChild(timeCol);
         timelineWrap.appendChild(timeline);
@@ -24934,11 +25377,13 @@ function calculateWeeklyStats(dailyStatsArray) {
             const segPad = isMobile ? 6 : 8;
             for (let h = 0; h <= 24; h++) {
                 const label = document.createElement('div');
+                label.className = 'tdh-editor-hour-label';
                 label.textContent = `${String(h).padStart(2, '0')}:00`;
                 label.style.cssText = `position: absolute; left: 0; right: 0; top: ${h * 60}px; transform: translateY(-50%); font-size: ${isMobile ? 10 : 11}px; opacity: 0.7; font-variant-numeric: tabular-nums; text-align: right; padding-right: 2px; box-sizing: border-box; white-space: nowrap;`;
                 timeCol.appendChild(label);
                 if (h < 24) {
                     const line = document.createElement('div');
+                    line.className = 'tdh-editor-hour-line';
                     line.style.cssText = `position: absolute; left: 0; right: 0; top: ${h * 60}px; height: 1px; background: rgba(0,0,0,0.10); pointer-events: none;`;
                     timeline.appendChild(line);
                 }
@@ -24949,6 +25394,8 @@ function calculateWeeklyStats(dailyStatsArray) {
                 if (!(endMin > startMin)) continue;
                 const height = Math.max(8, endMin - startMin);
                 const seg = document.createElement('div');
+                seg.className = 'tdh-editor-seg';
+                seg.dataset.mode = String(s.record?.mode || '');
                 seg.style.cssText = `
                     position: absolute;
                     left: ${segPad}px;
@@ -24963,9 +25410,11 @@ function calculateWeeklyStats(dailyStatsArray) {
                     user-select: none;
                 `;
                 const handleTop = document.createElement('div');
+                handleTop.className = 'tdh-editor-handle';
                 handleTop.dataset.handle = 'start';
                 handleTop.style.cssText = 'position:absolute; left: 0; right: 0; top: 0; height: 8px; cursor: ns-resize;';
                 const handleBottom = document.createElement('div');
+                handleBottom.className = 'tdh-editor-handle';
                 handleBottom.dataset.handle = 'end';
                 handleBottom.style.cssText = 'position:absolute; left: 0; right: 0; bottom: 0; height: 8px; cursor: ns-resize;';
                 seg.appendChild(handleTop);
@@ -24973,6 +25422,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
                 if (height >= 18) {
                     const label = document.createElement('div');
+                    label.className = 'tdh-editor-seg-label';
                     const timeText = `${fmtHHMM(s.sliceStartMs)}-${(s.sliceEndMin >= 1440 ? '24:00' : fmtHHMM(s.sliceEndMs))}`;
                     label.textContent = `${timeText} ${getEditorSegLabel(s.record)}`;
                     label.dataset.role = 'label';
@@ -26082,6 +26532,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         const { filteredRecords } = historyState;
         
         const headerContainer = document.createElement('div');
+        headerContainer.className = 'tdh-day-head';
         headerContainer.style.cssText = `
             display: flex;
             align-items: center;
@@ -26090,7 +26541,9 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
         
         const prevButton = document.createElement('button');
+        prevButton.type = 'button';
         prevButton.id = 'tomy-tomato-prev-page-day';
+        prevButton.className = 'tdh-icon-btn tdh-day-arrow';
         prevButton.innerHTML = '◀';
         prevButton.style.cssText = `
             width: 30px; height: 30px; border-radius: 50%; background: var(--b3-theme-surface);
@@ -26109,14 +26562,17 @@ function calculateWeeklyStats(dailyStatsArray) {
         prevButton.onclick = () => navigateToPage(-1);
         
         const dateHeader = document.createElement('div');
-        dateHeader.textContent = `📅 ${date}`;
+        dateHeader.className = 'tdh-day-date';
+        dateHeader.textContent = date;
         dateHeader.style.cssText = `
             font-weight: bold; font-size: 16px; color: var(--b3-theme-primary);
             text-align: center; flex: 1; margin: 0 8px;
         `;
         
         const nextButton = document.createElement('button');
+        nextButton.type = 'button';
         nextButton.id = 'tomy-tomato-next-page-day';
+        nextButton.className = 'tdh-icon-btn tdh-day-arrow';
         nextButton.innerHTML = '▶';
         nextButton.style.cssText = `
             width: 30px; height: 30px; border-radius: 50%; background: var(--b3-theme-surface);
@@ -26133,6 +26589,27 @@ function calculateWeeklyStats(dailyStatsArray) {
             nextButton.style.background = 'var(--b3-theme-surface)';
         };
         nextButton.onclick = () => navigateToPage(1);
+
+        const getDayStepTarget = (delta) => {
+            const targetDate = shiftHistoryDateKey(date, delta);
+            if (!targetDate) return null;
+            const todayKey = formatDateKey(new Date());
+            if (targetDate > todayKey) return null;
+            return targetDate;
+        };
+        const goDayStep = (delta) => {
+            const targetDate = getDayStepTarget(delta);
+            if (!targetDate) return;
+            showPage(getHistoryPageIdForDate(targetDate));
+        };
+        const newerTarget = getDayStepTarget(1);
+        const olderTarget = getDayStepTarget(-1);
+        prevButton.onclick = () => goDayStep(1);
+        nextButton.onclick = () => goDayStep(-1);
+        prevButton.disabled = !newerTarget;
+        nextButton.disabled = !olderTarget;
+        prevButton.style.display = 'flex';
+        nextButton.style.display = 'flex';
         
         headerContainer.appendChild(prevButton);
         headerContainer.appendChild(dateHeader);
@@ -26147,12 +26624,12 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         if (dateRecords.length === 0) {
             const empty = document.createElement('div');
+            empty.className = 'tdh-empty';
             empty.textContent = __tt("timer.noSessionsOnThisDay");
             empty.style.textAlign = 'center';
             empty.style.opacity = '0.6';
             empty.style.padding = '30px 0';
             container.appendChild(empty);
-            updateDayPageNavButtons();
             return;
         }
 
@@ -26160,35 +26637,6 @@ function calculateWeeklyStats(dailyStatsArray) {
             displayGroupedRecordsForDay(container, dateRecords, date);
         } else {
             displaySimpleRecordsForDay(container, dateRecords, date);
-        }
-        
-        updateDayPageNavButtons();
-    }
-
-    function updateDayPageNavButtons() {
-        const prevButton = document.getElementById('tomy-tomato-prev-page-day');
-        const nextButton = document.getElementById('tomy-tomato-next-page-day');
-        const { currentPage, dateList } = historyState;
-        
-        if (prevButton && nextButton) {
-            let hasPrev = false;
-            let hasNext = false;
-            
-            if (dateList.includes(currentPage)) {
-                const currentIndex = dateList.indexOf(currentPage);
-                hasPrev = currentIndex > 0 || true;
-                hasNext = currentIndex < dateList.length - 1;
-            } else {
-                hasPrev = true;
-                const specialPages = ['today', 'yesterday', 'day-before-yesterday'];
-                const currentIndex = specialPages.indexOf(currentPage);
-                if (currentIndex !== -1) {
-                    hasNext = currentIndex < specialPages.length - 1 || dateList.length > 0;
-                }
-            }
-            
-            prevButton.style.display = hasPrev ? 'flex' : 'none';
-            nextButton.style.display = hasNext ? 'flex' : 'none';
         }
     }
 
@@ -26212,6 +26660,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             if (periodRecords.length === 0) return;
 
             const periodHeader = document.createElement('div');
+            periodHeader.className = 'tdh-period-head';
             periodHeader.textContent = getTimePeriodName(period);
             periodHeader.style.cssText = `
                 font-weight: bold; font-size: 15px; margin-top: 14px; margin-bottom: 6px;
@@ -26246,6 +26695,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 添加删除当天记录按钮
         const deleteBtn = document.createElement('button');
+        deleteBtn.className = 'tdh-btn tdh-btn-danger tdh-day-delete';
         deleteBtn.innerHTML = __tt("timer.deleteThisDaySRecords");
         deleteBtn.style.cssText = `
             padding: ${isMobile ? '8px 12px' : '6px 12px'}; 
@@ -26398,6 +26848,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         }, 0);
         
         const dailyStats = document.createElement('div');
+        dailyStats.className = 'tdh-day-stats';
         dailyStats.style.cssText = `
             font-size: 13px; margin: 20px 0 4px 0; padding: 12px;
             background: var(--b3-theme-surface-light); border-radius: 6px;
@@ -26424,7 +26875,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         if (dailyTomatoCount > 0) {
             const completionRate = dailyTomatoPlanned > 0 ? Math.round((dailyTomatoActual / dailyTomatoPlanned) * 100) : 0;
-            const rateColor = completionRate >= 100 ? '#4CAF50' : (completionRate >= 80 ? '#FF9800' : '#F44336');
+            const rateColor = completionRate >= 100 ? 'var(--b3-card-success-color, #4CAF50)' : (completionRate >= 80 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
             
             statsHTML += `
                 <div style="margin: 6px 0;">${__tt("timer.pomodoros", { value1: getTimerUiIconSvg('tomato'), dailyTomatoCount: dailyTomatoCount })}<br>${__tt("timer.actualMinutesPlannedMinutes", { value1: formatHistoryStatNumber(dailyTomatoActual), value2: formatHistoryStatNumber(dailyTomatoPlanned) })}<br>${__tt("timer.progress2")}<span style="color:${rateColor}; font-weight:bold">${completionRate}%</span>
@@ -26454,12 +26905,20 @@ function calculateWeeklyStats(dailyStatsArray) {
         }
         
         dailyStats.innerHTML = statsHTML;
-        container.appendChild(dailyStats);
+        const dayHeader = container.querySelector(':scope > .tdh-day-head');
+        if (dayHeader && dayHeader.parentNode === container) {
+            container.insertBefore(dailyStats, dayHeader.nextSibling);
+        } else {
+            container.appendChild(dailyStats);
+        }
     }
 
     function createHistoryItem(record, allRecords = []) {
         ensureTimerUiIconStyles();
         const item = document.createElement('div');
+        item.className = 'tdh-record';
+        item.dataset.mode = String(record.mode || '');
+        if (record.wasReset) item.dataset.reset = '1';
         item.style.cssText = `
             display: flex;
             justify-content: space-between;
@@ -26482,9 +26941,9 @@ function calculateWeeklyStats(dailyStatsArray) {
         }
         
         const modeIcon = record.mode === 'countdown' ? getTimerUiIconSvg('tomato') :
-                         record.mode === 'break' ? '☕' : 
-                         record.mode === 'stopwatch-break' ? '☕' :
-                         record.mode === 'lumina-note' ? '📝' : '⏱️';
+                         record.mode === 'break' ? getTimerUiIconSvg('coffee') : 
+                         record.mode === 'stopwatch-break' ? getTimerUiIconSvg('coffee') :
+                         record.mode === 'lumina-note' ? getTimerUiIconSvg('history') : getTimerUiIconSvg('timer');
         const startDate = new Date(record.start);
         const endDate = new Date(record.end);
         
@@ -26519,7 +26978,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             ? __tt("timer.textEntry")
             : formatDuration(record.durationSec, record.durationMin);
         
-        const resetText = (record.wasReset && record.mode !== 'stopwatch' && record.mode !== 'stopwatch-break') ? `<span style="color:#FF9800; font-weight:bold">${__tt("timer.reset")}</span> ` : '';
+        const resetText = (record.wasReset && record.mode !== 'stopwatch' && record.mode !== 'stopwatch-break') ? `<span style="color:var(--b3-card-warning-color, #FF9800); font-weight:bold">${__tt("timer.reset")}</span> ` : '';
         const roundedPlannedMinutes = Math.max(0, Math.round(Number(record.plannedDuration) || 0));
         const roundedActualMinutes = Math.max(0, Math.round(Number(record.durationMin) || 0));
         const plannedText = record.mode === 'countdown' && roundedPlannedMinutes > 0 && roundedPlannedMinutes !== roundedActualMinutes
@@ -26527,16 +26986,17 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         // 🔧 新增：任务块/日常按钮信息 - 添加点击跳转功能
         const displayTaskName = getRecordDisplayTaskName(record);
+        const taskIcon = getTimerUiIconSvg('association');
         const taskBlockText = displayTaskName
             ? (record.taskBlockId
-                ? `<span class="tomato-task-link" data-block-id="${record.taskBlockId}" style="
+                ? `<span class="tomato-task-link tdh-record-task" data-block-id="${record.taskBlockId}" style="
                     font-size: 11px; margin-top: 2px; color: var(--b3-theme-primary);
                     cursor: pointer; display: inline-flex; align-items: center; gap: 3px;
-                ">📋 ${displayTaskName}</span>`
-                : `<span style="
+                ">${taskIcon} ${displayTaskName}</span>`
+                : `<span class="tdh-record-task" style="
                     font-size: 11px; margin-top: 2px; color: var(--b3-theme-on-surface-light);
                     display: inline-flex; align-items: center; gap: 3px;
-                ">📋 ${displayTaskName}</span>`)
+                ">${taskIcon} ${displayTaskName}</span>`)
             : '';
         
         // 合并相同任务时间（只统计当天）
@@ -26562,13 +27022,13 @@ function calculateWeeklyStats(dailyStatsArray) {
             if (todaySameTaskRecords.length > 1) {
                 const totalDuration = todaySameTaskRecords.reduce((sum, r) => sum + (r.durationMin || 0), 0);
                 const totalCount = todaySameTaskRecords.length;
-                mergedDurationText = `<div style="font-size: 11px; margin-top: 2px; color: var(--b3-theme-primary);">${__tt("timer.dailyTotalMinutesSessions", { value1: formatHistoryStatNumber(totalDuration), totalCount: totalCount })}</div>`;
+                mergedDurationText = `<div class="tdh-record-merged" style="font-size: 11px; margin-top: 2px; color: var(--b3-theme-primary);">${__tt("timer.dailyTotalMinutesSessions", { value1: formatHistoryStatNumber(totalDuration), totalCount: totalCount })}</div>`;
             }
         }
 
         const luminaRecords = Array.isArray(record.luminaRecords) ? record.luminaRecords : [];
         const luminaRecordsHtml = luminaRecords.length > 0
-            ? `<div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">${luminaRecords.map(entry => {
+            ? `<div class="tdh-record-lumina-list" style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">${luminaRecords.map(entry => {
                 const status = String(entry?.status || '').trim();
                 let preview = String(entry?.content || '').replace(/\s+/g, ' ').trim();
                 if (status && preview.endsWith(status)) {
@@ -26577,22 +27037,23 @@ function calculateWeeklyStats(dailyStatsArray) {
                 const shortPreview = preview.length > 96 ? `${preview.slice(0, 96)}...` : preview;
                 const blockId = String(entry?.blockId || '').trim();
                 const clickableStyle = blockId ? 'cursor:pointer; color: var(--b3-theme-primary);' : 'color: var(--b3-theme-on-surface-light);';
-                return `<div class="tomato-lumina-record-link" data-block-id="${escapeHtml(blockId)}" style="
+                return `<div class="tomato-lumina-record-link tdh-record-lumina" data-block-id="${escapeHtml(blockId)}" style="
                     font-size: 11px; line-height: 1.45; ${clickableStyle}
                     display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
                 " title="${blockId ? __tt("timer.openLuminaEntry") : ''}">
-                    <span>📝 ${escapeHtml(shortPreview || __tt("timer.luminaEntry"))}</span>
+                    <span>${getTimerUiIconSvg('history')} ${escapeHtml(shortPreview || __tt("timer.luminaEntry"))}</span>
                 </div>`;
             }).join('')}</div>`
             : '';
         
         const leftContent = document.createElement('div');
+        leftContent.className = 'tdh-record-main';
         leftContent.style.cssText = `flex: 1; min-width: 0;`;
         leftContent.innerHTML = `
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <strong>${modeIcon}</strong>
-                <span style="white-space: nowrap;">${formatShortTime(startDate)} - ${formatShortTime(endDate)}</span>
-                ${timePeriodText ? `<small style="opacity:0.7; white-space: nowrap;">${timePeriodText}</small>` : ''}
+            <div class="tdh-record-head" style="display: flex; align-items: center; gap: 8px;">
+                <strong class="tdh-record-icon">${modeIcon}</strong>
+                <span class="tdh-record-time" style="white-space: nowrap;">${formatShortTime(startDate)} - ${formatShortTime(endDate)}</span>
+                ${timePeriodText ? `<small class="tdh-record-period" style="opacity:0.7; white-space: nowrap;">${timePeriodText}</small>` : ''}
             </div>
             ${taskBlockText}
             ${mergedDurationText}
@@ -26600,6 +27061,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         `;
         
         const rightContent = document.createElement('div');
+        rightContent.className = 'tdh-record-side';
         rightContent.style.cssText = `
             display: flex;
             align-items: center;
@@ -26610,23 +27072,27 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         const distractionCount = Number(record?.distractionCount ?? record?.distractions ?? 0);
         const distractionText = (record.mode === 'countdown' || record.mode === 'stopwatch') && Number.isFinite(distractionCount) && distractionCount > 0
-            ? `<div style="font-size: 11px; margin-top: 2px; opacity: 0.8;">😵 ${distractionCount}</div>`
+            ? `<div class="tdh-record-distraction" style="font-size: 11px; margin-top: 2px; opacity: 0.8;">${getTimerUiIconSvg('distraction')} ${distractionCount}</div>`
             : '';
         
         const timerInfo = document.createElement('div');
+        timerInfo.className = 'tdh-record-duration';
         timerInfo.style.cssText = `
             text-align: right;
             padding-right: 8px;
             min-width: 80px;
         `;
         timerInfo.innerHTML = `
-            ${resetText}<span style="font-weight:bold; color:${record.wasReset ? '#FF9800' : 'var(--b3-theme-primary)'};">${durationText}${plannedText}</span>
+            ${resetText}<span style="font-weight:bold; color:${record.wasReset ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-primary)'};">${durationText}${plannedText}</span>
             ${distractionText}
         `;
         
         const deleteBtn = document.createElement('button');
-        deleteBtn.innerHTML = '🗑️';
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'tdh-record-delete';
+        deleteBtn.innerHTML = '×';
         deleteBtn.title = __tt("timer.deleteRecord");
+        deleteBtn.setAttribute('aria-label', __tt("timer.deleteRecord"));
         deleteBtn.style.cssText = `
             background: transparent;
             border: 1px solid var(--b3-theme-surface-light);
