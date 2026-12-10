@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.5.1更新内容
+
+- **记住专注统计的时间范围**
+  - 重新打开历史记录时，自动恢复上次选的「全部时间」或专注时段组。
+- **新版当日概览**
+  - 集中展示当天的专注时长、专注段数、休息和分心次数，并列出番茄钟、正计时和关联任务明细。
+- 统一历史记录配色，并将「时间轴设置」移到右上角，与「番茄钟设置」并列。
+- 修复日常统计饼图图例在窄屏被挤压遮挡的问题。
+
+### English
+
+- **Remember your focus period filter**
+  - When you reopen history, Focus statistics restores your last selection of **All time** or a focus period group.
+- **Redesigned day summary**
+  - See focus time, session count, breaks, and distractions at a glance, with a breakdown of Pomodoros, stopwatch sessions, and linked tasks.
+- Updated history record colors and moved **Timeline settings** beside **Pomodoro settings** in the top-right corner.
+- Fixed the Routine statistics pie chart legend being clipped on narrow screens.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.5.0更新内容
 
 - **历史记录与统计界面重构**
@@ -23,9 +44,6 @@
   - Monthly, weekly, and daily tables expand to full height; pagination sits beside the table title.
 - Streamlined the statistics filter bar, header, and content spacing for a denser layout.
 - Fixed chart target/axis misalignment, history date sorting, and narrow-screen layout issues.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.4.9更新内容
 

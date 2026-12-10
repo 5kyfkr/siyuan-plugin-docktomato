@@ -4187,6 +4187,10 @@
             enabled: false,
             fillMinutes: 30
         },
+        historyStatsFilter: {
+            mode: 'all',
+            groupId: null
+        },
         // 每日专注目标时间（分钟）
         dailyFocusTargetMinutes: 180,  // 默认目标3小时
         // 多端同步配置
@@ -4368,6 +4372,15 @@
         if (typeof userSettings.showIdleRecords !== 'boolean') userSettings.showIdleRecords = false;
         if (!userSettings.historyEditor || typeof userSettings.historyEditor !== 'object') userSettings.historyEditor = {};
         if (typeof userSettings.historyEditor.enabled !== 'boolean') userSettings.historyEditor.enabled = false;
+        if (!userSettings.historyStatsFilter || typeof userSettings.historyStatsFilter !== 'object') {
+            userSettings.historyStatsFilter = { mode: 'all', groupId: null };
+        }
+        const historyStatsFilterMode = userSettings.historyStatsFilter.mode === 'group' ? 'group' : 'all';
+        const historyStatsFilterGroupId = String(userSettings.historyStatsFilter.groupId || '').trim();
+        userSettings.historyStatsFilter.mode = historyStatsFilterMode;
+        userSettings.historyStatsFilter.groupId = historyStatsFilterMode === 'group' && historyStatsFilterGroupId
+            ? historyStatsFilterGroupId
+            : null;
         const legacyGap = Number(userSettings.historyEditor.gapFillMinMinutes);
         if (typeof userSettings.historyEditor.fillMinutes !== 'number' || !Number.isFinite(userSettings.historyEditor.fillMinutes)) {
             if (Number.isFinite(legacyGap) && legacyGap > 0) userSettings.historyEditor.fillMinutes = Math.max(1, Math.min(180, Math.round(legacyGap)));
@@ -5664,6 +5677,18 @@
         currentGroupId: null,
         focusTimeStats: {}
     };
+
+    function restoreStatsFilterState() {
+        const saved = userSettings?.historyStatsFilter;
+        const savedMode = saved?.mode === 'group' ? 'group' : 'all';
+        const savedGroupId = savedMode === 'group' ? String(saved?.groupId || '').trim() : '';
+        const enabledGroups = Array.isArray(focusTimeSettings?.groups)
+            ? focusTimeSettings.groups.filter(group => group?.enabled)
+            : [];
+        const groupExists = savedGroupId && enabledGroups.some(group => String(group?.id || '') === savedGroupId);
+        statsState.currentFilter = groupExists ? 'group' : 'all';
+        statsState.currentGroupId = groupExists ? savedGroupId : null;
+    }
 
     let routineStatsState = {
         range: 'today',
@@ -22295,6 +22320,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         await loadUserSettings();
         await loadFocusTimeSettings();
+        restoreStatsFilterState();
         const allRecords = HistoryRepository.displayView(await loadHistoryRecords(), {
             includeShort: userSettings.hideShortRecords === false,
         });
@@ -22407,7 +22433,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         // 添加音频设置按钮
         const audioSettingsBtn = document.createElement('button');
-        audioSettingsBtn.innerHTML = __tt("timer.settings");
+        audioSettingsBtn.innerHTML = `⚙️ ${__tt("plugin.pomodorosettings")}`;
         audioSettingsBtn.style.cssText = `
             padding: 6px 10px; background: var(--b3-theme-surface-light); color: var(--b3-theme-on-background);
             border: 1px solid var(--b3-theme-surface); border-radius: 4px; cursor: pointer;
@@ -22573,9 +22599,16 @@ function calculateWeeklyStats(dailyStatsArray) {
         clearBtn.removeAttribute('style');
         audioSettingsBtn.className = 'tdh-btn tdh-btn-quiet';
         audioSettingsBtn.removeAttribute('style');
+        const timelineSettingsBtn = document.createElement('button');
+        timelineSettingsBtn.type = 'button';
+        timelineSettingsBtn.className = 'tdh-btn tdh-btn-quiet';
+        timelineSettingsBtn.innerHTML = __tt("timer.timelinesettings");
+        timelineSettingsBtn.title = __tt("timer.configureTheFullDayTimelineAtTheBottom");
+        timelineSettingsBtn.onclick = () => showTimelineSettingsDialog();
         closeBtn.className = 'tdh-btn tdh-btn-secondary';
         closeBtn.removeAttribute('style');
         shellActions.appendChild(clearBtn);
+        shellActions.appendChild(timelineSettingsBtn);
         shellActions.appendChild(audioSettingsBtn);
         shellActions.appendChild(closeBtn);
 
@@ -23416,8 +23449,8 @@ function calculateWeeklyStats(dailyStatsArray) {
         const pie = document.createElement('div');
         pie.className = 'tdh-pie';
         pie.style.cssText = `
-            width: ${isMobile ? 140 : 160}px;
-            height: ${isMobile ? 140 : 160}px;
+            width: ${isMobile ? 120 : 132}px;
+            height: ${isMobile ? 120 : 132}px;
             border-radius: 50%;
             border: 1px solid var(--b3-theme-surface-light);
             background: var(--b3-theme-background);
@@ -23904,7 +23937,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             filterSelect.appendChild(noGroupOption);
         }
         
-        filterSelect.onchange = () => {
+        filterSelect.onchange = async () => {
             const selectedValue = filterSelect.value;
             if (selectedValue === 'all') {
                 statsState.currentFilter = 'all';
@@ -23913,6 +23946,13 @@ function calculateWeeklyStats(dailyStatsArray) {
                 statsState.currentFilter = 'group';
                 statsState.currentGroupId = selectedValue;
             }
+            userSettings.historyStatsFilter = {
+                mode: statsState.currentFilter,
+                groupId: statsState.currentGroupId,
+            };
+            try {
+                await saveUserSettings();
+            } catch (e) {}
             
             // 修复：重新渲染统计页面
             const contentArea = document.getElementById('tomy-tomato-history-content');
@@ -24058,27 +24098,6 @@ function calculateWeeklyStats(dailyStatsArray) {
         inputWrapper.appendChild(targetInput);
         inputWrapper.appendChild(targetUnit);
         targetContainer.appendChild(inputWrapper);
-
-        const timelineBtn = document.createElement('button');
-        timelineBtn.className = 'tdh-btn tdh-btn-quiet';
-        timelineBtn.innerHTML = __tt("timer.timelinesettings");
-        timelineBtn.title = __tt("timer.configureTheFullDayTimelineAtTheBottom");
-        timelineBtn.style.cssText = `
-            margin-left: 8px;
-            padding: 6px 12px;
-            background: var(--b3-theme-surface);
-            border: 1px solid var(--b3-theme-surface-light);
-            border-radius: 4px;
-            color: var(--b3-theme-on-surface);
-            font-size: 12px;
-            cursor: pointer;
-            white-space: nowrap;
-            transition: all 0.2s;
-        `;
-        timelineBtn.onmouseenter = () => timelineBtn.style.background = 'var(--b3-theme-surface-light)';
-        timelineBtn.onmouseleave = () => timelineBtn.style.background = 'var(--b3-theme-surface)';
-        timelineBtn.onclick = () => showTimelineSettingsDialog();
-        targetContainer.appendChild(timelineBtn);
         
         filterContainer.appendChild(targetContainer);
         
@@ -26847,64 +26866,159 @@ function calculateWeeklyStats(dailyStatsArray) {
             return sum + (Number.isFinite(n) && n > 0 ? n : 0);
         }, 0);
         
+        const formatDayDuration = (minutes) => {
+            const total = Math.max(0, Math.round(Number(minutes) || 0));
+            if (total < 60) return __tt('timer.minutes4', { roundedMinutes: total });
+            const hours = Math.floor(total / 60);
+            const mins = total % 60;
+            return mins > 0
+                ? __tt('timer.hM', { hours, mins })
+                : __tt('timer.h2', { value1: hours });
+        };
+        const focusSessionCount = dailyTomatoCount + dailyStopwatchCount;
+        const averageFocusSession = focusSessionCount > 0 ? dailyFocusTime / focusSessionCount : 0;
+        const completionRate = dailyTomatoPlanned > 0 ? Math.round((dailyTomatoActual / dailyTomatoPlanned) * 100) : 0;
+        const rateColor = completionRate >= 100 ? 'var(--b3-card-success-color, #4CAF50)' : (completionRate >= 80 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
+        const taskRecords = dateRecords.filter(r => r.taskBlockId && r.taskBlockName);
+        const uniqueTaskCount = new Set(taskRecords.map(r => r.taskBlockId)).size;
+
         const dailyStats = document.createElement('div');
         dailyStats.className = 'tdh-day-stats';
-        dailyStats.style.cssText = `
-            font-size: 13px; margin: 20px 0 4px 0; padding: 12px;
-            background: var(--b3-theme-surface-light); border-radius: 6px;
-            text-align: center; border-left: 3px solid var(--b3-theme-primary);
-        `;
-        
-        let statsHTML = `<strong>${__tt("timer.statistics", { date: date })}</strong><br>`;
-        
-        if (dailyFocusTime > 0) {
-            statsHTML += `
-                <div style="margin: 6px 0; padding-bottom: 8px;">
-                    <span style="font-weight: bold; color: var(--b3-theme-primary);">${__tt("timer.focusTime")}</span><br>
-                    ${formatFocusTime(dailyFocusTime)}
-                </div>
-            `;
+
+        const statsHead = document.createElement('div');
+        statsHead.className = 'tdh-day-stats-head';
+        const statsTitle = document.createElement('div');
+        statsTitle.className = 'tdh-day-stats-title';
+        statsTitle.textContent = __tt('timer.daySummaryTitle');
+        const statsRecordCount = document.createElement('div');
+        statsRecordCount.className = 'tdh-day-stats-count';
+        statsRecordCount.textContent = __tt('timer.daySummaryRecordCount', { count: dateRecords.length });
+        statsHead.appendChild(statsTitle);
+        statsHead.appendChild(statsRecordCount);
+
+        const summary = document.createElement('div');
+        summary.className = 'tdh-day-summary';
+
+        const focusBlock = document.createElement('div');
+        focusBlock.className = 'tdh-day-focus';
+        const focusLabel = document.createElement('div');
+        focusLabel.className = 'tdh-day-focus-label';
+        focusLabel.textContent = __tt('timer.daySummaryFocus');
+        const focusValue = document.createElement('div');
+        focusValue.className = 'tdh-day-focus-value';
+        focusValue.textContent = formatDayDuration(dailyFocusTime);
+        focusBlock.appendChild(focusLabel);
+        focusBlock.appendChild(focusValue);
+        const focusMetaParts = [];
+        if (dailyTomatoCount > 0) focusMetaParts.push(__tt('timer.daySummaryTomatoCount', { count: dailyTomatoCount }));
+        if (dailyStopwatchCount > 0) focusMetaParts.push(__tt('timer.daySummaryStopwatchCount', { count: dailyStopwatchCount }));
+        if (focusMetaParts.length > 0) {
+            const focusMeta = document.createElement('div');
+            focusMeta.className = 'tdh-day-focus-meta';
+            focusMeta.textContent = focusMetaParts.join(' · ');
+            focusBlock.appendChild(focusMeta);
         }
-        
-        if (dailyDistractionCount > 0) {
-            statsHTML += `
-                <div style="margin: 6px 0;">${__tt("timer.distractions3")}<strong>${dailyDistractionCount}</strong>
-                </div>
-            `;
-        }
-        
+        summary.appendChild(focusBlock);
+
+        const sideStats = document.createElement('div');
+        sideStats.className = 'tdh-day-side';
+        const mkSideStat = (labelText, valueText, metaText = '') => {
+            const cell = document.createElement('div');
+            cell.className = 'tdh-day-side-stat';
+            const label = document.createElement('div');
+            label.className = 'tdh-day-side-label';
+            label.textContent = labelText;
+            const value = document.createElement('div');
+            value.className = 'tdh-day-side-value';
+            value.textContent = valueText;
+            cell.appendChild(label);
+            cell.appendChild(value);
+            if (metaText) {
+                const meta = document.createElement('div');
+                meta.className = 'tdh-day-side-meta';
+                meta.textContent = metaText;
+                cell.appendChild(meta);
+            }
+            return cell;
+        };
+        sideStats.appendChild(mkSideStat(
+            __tt('timer.daySummarySessions'),
+            String(focusSessionCount),
+            focusSessionCount > 0 ? `${__tt('timer.daySummaryAverage')} ${formatDayDuration(averageFocusSession)}` : ''
+        ));
+        sideStats.appendChild(mkSideStat(
+            __tt('timer.daySummaryBreak'),
+            formatDayDuration(dailyBreakActual),
+            dailyBreakCount > 0 ? __tt('timer.daySummaryBreakCount', { count: dailyBreakCount }) : ''
+        ));
+        sideStats.appendChild(mkSideStat(
+            __tt('timer.daySummaryDistractions'),
+            String(dailyDistractionCount)
+        ));
+        summary.appendChild(sideStats);
+
+        const details = document.createElement('div');
+        details.className = 'tdh-day-details';
+        const mkDetail = (labelText, valueText, metaContent = '') => {
+            const cell = document.createElement('div');
+            cell.className = 'tdh-day-detail';
+            const label = document.createElement('div');
+            label.className = 'tdh-day-detail-label';
+            label.textContent = labelText;
+            const value = document.createElement('div');
+            value.className = 'tdh-day-detail-value';
+            value.textContent = valueText;
+            cell.appendChild(label);
+            cell.appendChild(value);
+            if (metaContent) {
+                const meta = document.createElement('div');
+                meta.className = 'tdh-day-detail-meta';
+                if (typeof metaContent === 'string') meta.textContent = metaContent;
+                else meta.appendChild(metaContent);
+                cell.appendChild(meta);
+            }
+            return cell;
+        };
+
+        let detailCount = 0;
         if (dailyTomatoCount > 0) {
-            const completionRate = dailyTomatoPlanned > 0 ? Math.round((dailyTomatoActual / dailyTomatoPlanned) * 100) : 0;
-            const rateColor = completionRate >= 100 ? 'var(--b3-card-success-color, #4CAF50)' : (completionRate >= 80 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
-            
-            statsHTML += `
-                <div style="margin: 6px 0;">${__tt("timer.pomodoros", { value1: getTimerUiIconSvg('tomato'), dailyTomatoCount: dailyTomatoCount })}<br>${__tt("timer.actualMinutesPlannedMinutes", { value1: formatHistoryStatNumber(dailyTomatoActual), value2: formatHistoryStatNumber(dailyTomatoPlanned) })}<br>${__tt("timer.progress2")}<span style="color:${rateColor}; font-weight:bold">${completionRate}%</span>
-                </div>
-            `;
+            const metaContent = document.createDocumentFragment();
+            metaContent.appendChild(document.createTextNode(__tt('timer.daySummaryActualPlanned', {
+                actual: formatDayDuration(dailyTomatoActual),
+                planned: formatDayDuration(dailyTomatoPlanned),
+            })));
+            metaContent.appendChild(document.createTextNode(' · '));
+            const rate = document.createElement('span');
+            rate.className = 'tdh-day-rate';
+            rate.style.color = rateColor;
+            rate.textContent = __tt('timer.daySummaryCompletion', { rate: completionRate });
+            metaContent.appendChild(rate);
+            details.appendChild(mkDetail(
+                __tt('timer.daySummaryTomato'),
+                __tt('timer.daySummarySessionCount', { count: dailyTomatoCount }),
+                metaContent
+            ));
+            detailCount += 1;
         }
-        
         if (dailyStopwatchCount > 0) {
-            statsHTML += `
-                <div style="margin-top: 6px;">${__tt("timer.focusStopwatchSessions", { dailyStopwatchCount: dailyStopwatchCount })}<br>${__tt("timer.totalMinutes", { value1: formatHistoryStatNumber(dailyStopwatchActual) })}</div>
-            `;
+            details.appendChild(mkDetail(
+                __tt('timer.daySummaryStopwatch'),
+                __tt('timer.daySummarySessionCount', { count: dailyStopwatchCount }),
+                __tt('timer.daySummaryTotal', { value: formatDayDuration(dailyStopwatchActual) })
+            ));
+            detailCount += 1;
         }
-        
-        if (dailyBreakCount > 0 && userSettings.showBreakRecords) {
-            statsHTML += `
-                <div style="margin-top: 6px;">${__tt("timer.breaks", { dailyBreakCount: dailyBreakCount })}<br>${__tt("timer.totalMinutes", { value1: formatHistoryStatNumber(dailyBreakActual) })}</div>
-            `;
+        if (uniqueTaskCount > 0) {
+            details.appendChild(mkDetail(
+                __tt('timer.daySummaryTasks'),
+                __tt('timer.daySummaryTaskCount', { count: uniqueTaskCount })
+            ));
+            detailCount += 1;
         }
-        
-        // 新增：显示任务块统计
-        const taskRecords = dateRecords.filter(r => r.taskBlockId && r.taskBlockName);
-        if (taskRecords.length > 0) {
-            const uniqueTasks = [...new Set(taskRecords.map(r => r.taskBlockId))];
-            statsHTML += `
-                <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--b3-theme-surface-light);">${__tt("timer.linkedTasks", { length: uniqueTasks.length })}</div>
-            `;
-        }
-        
-        dailyStats.innerHTML = statsHTML;
+
+        dailyStats.appendChild(statsHead);
+        dailyStats.appendChild(summary);
+        if (detailCount > 0) dailyStats.appendChild(details);
         const dayHeader = container.querySelector(':scope > .tdh-day-head');
         if (dayHeader && dayHeader.parentNode === container) {
             container.insertBefore(dailyStats, dayHeader.nextSibling);
@@ -26918,7 +27032,6 @@ function calculateWeeklyStats(dailyStatsArray) {
         const item = document.createElement('div');
         item.className = 'tdh-record';
         item.dataset.mode = String(record.mode || '');
-        if (record.wasReset) item.dataset.reset = '1';
         item.style.cssText = `
             display: flex;
             justify-content: space-between;
@@ -26929,16 +27042,6 @@ function calculateWeeklyStats(dailyStatsArray) {
             border-radius: 5px;
             box-shadow: 0 1px 2px rgba(0,0,0,0.05);
         `;
-        
-        if (record.mode === 'break' || record.mode === 'stopwatch-break') {
-            item.style.backgroundColor = 'var(--b3-theme-surface-light)';
-                } else if (record.mode === 'stopwatch') {
-            item.style.backgroundColor = 'rgba(76, 175, 80, 0.1)';
-        } else if (record.wasReset) {
-            item.style.backgroundColor = 'rgba(255, 152, 0, 0.1)';
-        } else {
-            item.style.backgroundColor = 'var(--b3-theme-background)';
-        }
         
         const modeIcon = record.mode === 'countdown' ? getTimerUiIconSvg('tomato') :
                          record.mode === 'break' ? getTimerUiIconSvg('coffee') : 
@@ -26978,7 +27081,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             ? __tt("timer.textEntry")
             : formatDuration(record.durationSec, record.durationMin);
         
-        const resetText = (record.wasReset && record.mode !== 'stopwatch' && record.mode !== 'stopwatch-break') ? `<span style="color:var(--b3-card-warning-color, #FF9800); font-weight:bold">${__tt("timer.reset")}</span> ` : '';
+        const resetText = (record.wasReset && record.mode !== 'stopwatch' && record.mode !== 'stopwatch-break') ? `<span style="color:var(--tdh-muted); font-weight:550">${__tt("timer.reset")}</span> ` : '';
         const roundedPlannedMinutes = Math.max(0, Math.round(Number(record.plannedDuration) || 0));
         const roundedActualMinutes = Math.max(0, Math.round(Number(record.durationMin) || 0));
         const plannedText = record.mode === 'countdown' && roundedPlannedMinutes > 0 && roundedPlannedMinutes !== roundedActualMinutes
@@ -27083,7 +27186,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             min-width: 80px;
         `;
         timerInfo.innerHTML = `
-            ${resetText}<span style="font-weight:bold; color:${record.wasReset ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-primary)'};">${durationText}${plannedText}</span>
+            ${resetText}<span style="font-weight:bold; color:var(--b3-theme-primary);">${durationText}${plannedText}</span>
             ${distractionText}
         `;
         

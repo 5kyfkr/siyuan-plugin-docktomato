@@ -6,6 +6,18 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
+## 2.5.1 Release notes
+
+- **Remember your focus period filter**
+  - When you reopen history, Focus statistics restores your last selection of **All time** or a focus period group.
+- **Redesigned day summary**
+  - See focus time, session count, breaks, and distractions at a glance, with a breakdown of Pomodoros, stopwatch sessions, and linked tasks.
+- Updated history record colors and moved **Timeline settings** beside **Pomodoro settings** in the top-right corner.
+- Fixed the Routine statistics pie chart legend being clipped on narrow screens.
+
+<details>
+<summary>Previous updates (click to expand)</summary>
+
 ## 2.5.0 Release notes
 
 - **Redesigned history and statistics**
@@ -17,9 +29,6 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
   - Monthly, weekly, and daily tables expand to full height; pagination sits beside the table title.
 - Streamlined the statistics filter bar, header, and content spacing for a denser layout.
 - Fixed chart target/axis misalignment, history date sorting, and narrow-screen layout issues.
-
-<details>
-<summary>Previous updates (click to expand)</summary>
 
 ## 2.4.9 Release notes
 
