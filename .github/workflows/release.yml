@@ -2,6 +2,8 @@ name: release
 
 on:
   push:
+    branches: [main]
+    paths: [.github/workflows/release.yml, CHANGELOG.md]
     tags:
       - "v*.*.*"
   release:
@@ -28,14 +30,47 @@ jobs:
         if: github.event_name == 'push'
         id: notes
         run: |
+          # A shallow checkout can point the local tag at its commit, losing the annotation.
+          git fetch --depth=1 --no-tags origin "+$GITHUB_REF:$GITHUB_REF"
+          test "$(git rev-parse "$GITHUB_REF^{}")" = "$(git rev-parse HEAD)"
           if [ "$(git cat-file -t "$GITHUB_REF")" = tag ]; then
             git for-each-ref --format='%(contents)' "$GITHUB_REF" > "$RUNNER_TEMP/notes.md"
             echo "path=$RUNNER_TEMP/notes.md" >> "$GITHUB_OUTPUT"
+            if grep -Fq "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/" "$RUNNER_TEMP/notes.md"; then
+              echo 'has_compare=true' >> "$GITHUB_OUTPUT"
+            fi
           fi
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           files: package.zip
           body_path: ${{ steps.notes.outputs.path }}
-          generate_release_notes: true
+          generate_release_notes: ${{ github.event_name == 'push' && steps.notes.outputs.has_compare != 'true' }}
           fail_on_unmatched_files: true
+
+  sync-release-notes:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[sync release notes]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Restore missing notes without replacing assets or hand-written text
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$(jq -er '.version' plugin.json)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          ref="refs/tags/$tag"
+          test "$(git cat-file -t "$ref")" = tag
+          git merge-base --is-ancestor "$ref^{}" HEAD
+          notes=$(git for-each-ref --format='%(contents)' "$ref")
+          test -n "$notes"
+          body=$(gh release view "$tag" --json body --jq .body)
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$ref^{}^")
+          link="**Full Changelog**: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$previous...$tag"
+          if [[ "$body" == "$link" ]]; then
+            printf '%s\n\n%s\n' "$notes" "$link" > "$RUNNER_TEMP/notes.md"
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
