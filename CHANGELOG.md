@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.5.2更新内容
+
+- **新版历史记录**
+  - 在侧栏月历中选日期，查看当天记录。专注趋势支持柱状图和折线图，可切换近 7、30、90 天或最近 30 个有记录日。
+  - 日、周、月明细新增「目标达成率」，合并计算番茄和正计时的专注时长。日常统计可按分组对比专注与休息。
+  - 每日记录新增「精确补录」，可指定起止时间，自动检查时段冲突。
+- **新版番茄钟设置**
+  - 通用设置按用途和设备分组。时间轴设置新增实时预览，切换分类保留未应用的范围和尺寸，关闭前会提示确认。
+- 优化窄屏布局和时间轴动效。修复部分时区的周统计日期偏移、切换显示范围后时间指示线不显示，以及音量设为零时仍播放提示音的问题。
+
+### English
+
+- **Redesigned history**
+  - Pick a date in the sidebar calendar to see its records. Switch between bar and line charts for the last 7, 30 or 90 days, or the last 30 days with records.
+  - Daily, weekly and monthly tables now show goal progress based on both Pomodoro and stopwatch time. Compare focus and breaks by group in Routine statistics.
+  - Use **Exact times** in Daily records to enter start and end times. The editor checks for overlaps before saving.
+- **Redesigned Pomodoro settings**
+  - General settings are grouped by purpose and device. Preview timeline changes live. Unapplied range and size changes survive tab switches, and you’ll be prompted before discarding them.
+- Improved narrow-screen layouts and timeline animations. Fixed weekly date shifts in some time zones, a missing time indicator after range changes, and alerts playing at zero volume.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.5.1更新内容
 
 - **记住专注统计的时间范围**
@@ -17,9 +40,6 @@
   - See focus time, session count, breaks, and distractions at a glance, with a breakdown of Pomodoros, stopwatch sessions, and linked tasks.
 - Updated history record colors and moved **Timeline settings** beside **Pomodoro settings** in the top-right corner.
 - Fixed the Routine statistics pie chart legend being clipped on narrow screens.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.5.0更新内容
 

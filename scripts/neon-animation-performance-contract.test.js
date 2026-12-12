@@ -69,7 +69,7 @@ function createEffectElement() {
     return {
         classes, properties,
         classList: { toggle(name, enabled) { enabled ? classes.add(name) : classes.delete(name); } },
-        style: { setProperty(name, value) { properties.set(name, value); } }
+        style: { writes: 0, setProperty(name, value) { this.writes++; properties.set(name, value); } }
     };
 }
 for (const mode of ['countdown', 'stopwatch', 'stopwatch-break', 'break']) {
@@ -83,6 +83,19 @@ for (const mode of ['countdown', 'stopwatch', 'stopwatch-break', 'break']) {
                     appearance: {enableBreathing: appearanceBreathing}
                 };
                 updateEffects(settings, mode, true, false, visual, viewport, false, false, 30);
+                const writes = visual.style.writes;
+                updateEffects(settings, mode, true, false, visual, viewport, false, false, 30);
+                assert.equal(visual.style.writes, writes, 'steady ticks must not rewrite identical shimmer parameters');
+                if (shimmer) {
+                    assert.equal(visual.properties.get('--shimmer-frames'), '240');
+                    settings.timeline.shimmerWidth = 1;
+                    settings.timeline.shimmerDuration = 20;
+                    settings.timeline.shimmerColor = '#ff0000';
+                    updateEffects(settings, mode, true, false, visual, viewport, false, false, 30);
+                    assert.equal(visual.properties.get('--shimmer-width'), '1%');
+                    assert.equal(visual.properties.get('--shimmer-frames'), '600');
+                    assert.equal(visual.properties.get('--shimmer-color'), '#ff0000');
+                }
                 for (const element of [visual, viewport]) {
                     assert.strictEqual(element.classes.has('shimmering'), shimmer,
                         `${mode}: shimmer must follow its own switch independently of breathing`);

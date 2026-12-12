@@ -74,16 +74,15 @@ const settingsStart = source.indexOf('    function renderMainSettings(container)
 const settingsEnd = source.indexOf('    function renderAudioSettings(', settingsStart);
 assert.ok(settingsStart >= 0 && settingsEnd > settingsStart, 'main settings must remain extractable');
 const settingsBlock = source.slice(settingsStart, settingsEnd);
-assert.match(settingsBlock, /mkToggleRow\('显示桌面底栏番茄钟', isDesktopStatusBarTimerEnabled\(\)/,
-    'main settings must expose the desktop status-bar timer switch');
+assert.match(settingsBlock, /mkToggleRow\('显示桌面底栏番茄钟', desktop, isDesktopStatusBarTimerEnabled\(\)/,
+    'the Desktop tab must expose the status-bar timer switch');
 assert.match(settingsBlock, /showDesktopStatusBarTimer = e\.target\.checked;\s*applyDesktopStatusBarTimerVisibility\(\);\s*await saveUserSettings\(\);/,
     'the status-bar timer switch must apply immediately and persist afterward');
 assert.match(settingsBlock, /关闭后仅隐藏底栏组件，计时、时间轴和悬浮窗不受影响/,
     'the switch must clearly describe its limited scope');
-assert.ok(
-    settingsBlock.indexOf("mkToggleRow('显示桌面底栏番茄钟'")
-        < settingsBlock.indexOf("mkToggleRow('启用移动端支持'"),
-    'the desktop status-bar timer switch must appear before mobile support settings',
-);
+assert.match(settingsBlock, /mkToggleRow\('启用移动端支持', mobile,/,
+    'the Mobile tab must expose mobile support settings');
+assert.match(settingsBlock, /\['desktop',[\s\S]*\['mobile',/,
+    'the Desktop tab must appear before the Mobile tab');
 
 console.log('status-bar timer visibility contract tests passed');

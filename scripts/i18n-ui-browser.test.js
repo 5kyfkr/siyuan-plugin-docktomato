@@ -12,9 +12,28 @@ source = source.replace('injectInitTimeout = setTimeout(inject, 1000);', 'inject
 const end = source.lastIndexOf('})();');
 assert.ok(end > 0);
 source = source.slice(0, end) + `
+    addNeonStyles();
     globalThis.__tomatoI18nTest = { showSettingsDialog, renderFocusTimeSettings, buildDesktopFloatWindowHtml,
         createReminderPanelContent, getDistractionToastText, settings: () => userSettings,
-        focusSettings: () => focusTimeSettings, showReminderDialog, showReminderSettingsDialog };
+        focusSettings: () => focusTimeSettings, showReminderDialog, showReminderSettingsDialog, showHistoryDialog,
+        async openHistoryFixture() {
+            const rows = [];
+            loadUserSettings = async () => userSettings;
+            loadFocusTimeSettings = async () => focusTimeSettings;
+            saveUserSettings = async () => true;
+            loadHistoryRecords = async () => structuredClone(rows);
+            mutateHistoryRecords = async mutate => {
+                const next = structuredClone(rows);
+                if (await mutate(next) === false) return false;
+                rows.splice(0, rows.length, ...next);
+                return true;
+            };
+            userSettings.historyEditor = { enabled: false, fillMinutes: 25 };
+            userSettings.dailyFocusTargetMinutes = 180;
+            userSettings.routineButtons = [{ id: 'work', name: 'Work', timerType: 'pomodoro', tomatoDuration: 25 }];
+            globalThis.historyRows = rows;
+            await showHistoryDialog('today');
+        } };
 ` + source.slice(end);
 source = '(function(){const MutationObserver = class { observe() {} disconnect() {} };\n' + source + '\n})();';
 const html = '<html><head><style>:root{--b3-theme-primary:#3574bd;--b3-theme-background:#fff;--b3-theme-surface:#f3f4f6;--b3-theme-surface-light:#e7e9ed;--b3-theme-on-background:#222;--b3-theme-on-surface:#333;--b3-theme-on-surface-light:#666;--b3-border-color:#ddd;--b3-theme-error:#c33}body{font:14px Arial;margin:0}</style></head><body></body></html>';
@@ -29,6 +48,12 @@ const html = '<html><head><style>:root{--b3-theme-primary:#3574bd;--b3-theme-bac
             page.on('pageerror', error => errors.push(locale + ': ' + error.message));
             page.on('console', message => { if (message.text().includes('Missing translation')) missing.push(message.text()); });
             await page.setContent(html);
+            // The host owns switch geometry, paint and pseudo-elements, including custom theme colors.
+            await page.addStyleTag({ content: `.b3-switch { appearance:none; width:26px; height:16px; background:#ccc; flex-shrink:0; border-radius:10px }
+                .b3-switch::after { display:block; content:''; width:12px; height:12px; margin:2px; border-radius:50%; background:white }
+                .b3-switch:checked { background:#00816b }
+                .b3-switch:checked::after { margin-left:12px }` });
+            await page.addStyleTag({ content: read('index.css') });
             await page.addScriptTag({ content: runtime });
             await page.evaluate(({ messages, locale }) => {
                 globalThis.__dockTomatoI18n = __dockTomatoI18nRuntime.createI18n(messages, { preference: locale });
@@ -43,6 +68,10 @@ const html = '<html><head><style>:root{--b3-theme-primary:#3574bd;--b3-theme-bac
             }, { messages: JSON.parse(read('i18n/' + locale + '.json')), locale });
             await page.addScriptTag({ content: source });
             await page.evaluate(() => __tomatoI18nTest.showSettingsDialog());
+            const general = page.locator('#tomato-settings-dialog [data-panel=main]');
+            assert.equal(await general.locator('[data-page]').count(), 5);
+            assert.ok(await general.locator('[data-section=timing]').isVisible());
+            await general.locator('[data-page=system]').click();
             assert.equal(await page.locator('#tomato-ui-language').inputValue(), locale);
             const reload = page.getByRole('button', { name: locale === 'en' ? 'Reload interface' : '重新加载界面', exact: true });
             assert.equal(await reload.isDisabled(), true);
@@ -56,12 +85,45 @@ const html = '<html><head><style>:root{--b3-theme-primary:#3574bd;--b3-theme-bac
             assert.equal(await page.evaluate(() => __dockTomatoMainSettings.uiLanguage), 'system');
             await page.evaluate(() => { globalThis.__failLanguageSave = false; });
 
-            for (const tab of ['main', 'audio', 'appearance', 'taskblock', 'sync']) {
+            for (const tab of ['main', 'timeline', 'audio', 'appearance', 'taskblock', 'sync']) {
                 await page.locator('#tomato-settings-dialog [data-tab="' + tab + '"]').click();
+                const toggles = page.locator('[data-panel="' + tab + '"] input[type=checkbox]');
+                assert.ok(await toggles.count() > 0);
+                assert.ok(await toggles.evaluateAll(inputs => inputs.every(input => {
+                    const style = getComputedStyle(input);
+                    return input.classList.contains('b3-switch') && style.width === '26px' && style.height === '16px'
+                        && style.backgroundColor === (input.checked ? 'rgb(0, 129, 107)' : 'rgb(204, 204, 204)')
+                        && getComputedStyle(input, '::before').content === 'none';
+                })), tab + ' preserves the host switch theme');
+                if (tab === 'main') {
+                    for (const [key, count] of [['system', 2], ['mobile', 3], ['desktop', 2], ['focus', 3], ['timing', 2]]) {
+                        await general.locator('[data-page="' + key + '"]').click();
+                        const active = general.locator('[data-section]:visible');
+                        assert.equal(await active.getAttribute('data-section'), key);
+                        assert.equal(await active.locator('input[type=checkbox]').count(), count);
+                        assert.ok(await general.evaluate(el => el.scrollWidth <= el.clientWidth), key + ' fits the page');
+                        if (locale === 'en') assert.doesNotMatch((await active.innerText()).replaceAll('简体中文', ''), /\p{Script=Han}/u);
+                    }
+                }
+                if (tab === 'timeline') {
+                    for (const name of ['style', 'layout', 'lumina', 'basic']) {
+                        await page.locator('#tomato-timeline-settings-dialog [data-page="' + name + '"]').click();
+                        const section = page.locator('#tomato-timeline-settings-dialog');
+                        assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth), name + ' fits the page');
+                        if (name === 'layout') {
+                            assert.ok(await section.locator('.tcs-pair').evaluateAll(pairs => pairs.length === 2 && pairs.every(pair => {
+                                const [collapsed, expanded] = pair.querySelectorAll('input');
+                                return collapsed.offsetTop === expanded.offsetTop && collapsed.offsetLeft < expanded.offsetLeft;
+                            })), 'collapsed and expanded values stay side by side');
+                        }
+                        if (locale === 'en') assert.doesNotMatch(await section.innerText(), /\p{Script=Han}/u);
+                    }
+                }
                 const text = await page.locator('#tomato-settings-dialog').innerText();
                 if (locale === 'en') assert.doesNotMatch(text.replaceAll('简体中文', ''), /\p{Script=Han}/u, tab + ' must display English');
                 const bounds = await page.locator('#tomato-settings-dialog').boundingBox();
                 assert.ok(bounds.x >= -1 && bounds.x + bounds.width <= width + 1, 'dialog stays within the viewport');
+                assert.ok(Math.abs(2 * bounds.y + bounds.height - 850) < 1 && Math.abs(2 * bounds.x + bounds.width - width) < 1, 'settings centered');
                 await page.screenshot({ path: path.join(root, `output/playwright/i18n-${locale}-${width}-${tab}.png`) });
             }
             if (width === 1100) {
@@ -169,10 +231,91 @@ const html = '<html><head><style>:root{--b3-theme-primary:#3574bd;--b3-theme-bac
             const independentDate = page.locator('#tomato-reminder-dialog input[type="date"]').first();
             await independentDate.fill('2026-12-04');
             assert.equal(await popup.count(), 0, 'independent reminders do not show task postponement scope');
+            const mobile = width < 500;
+            await page.evaluate(async mobile => {
+                document.body.replaceChildren();
+                globalThis.siyuan.config.isMobile = mobile;
+                await __tomatoI18nTest.openHistoryFixture();
+            }, mobile);
+            const history = page.locator('#tomy-tomato-history-dialog');
+            const frame = await history.boundingBox();
+            if (mobile) {
+                assert.deepEqual(frame, { x: 0, y: 0, width, height: 850 });
+            } else {
+                assert.ok(frame.x > 0 && frame.y > 0, 'desktop history leaves the backdrop accessible');
+                assert.ok(Math.abs(2 * frame.x + frame.width - width) < 1);
+                assert.ok(Math.abs(2 * frame.y + frame.height - 850) < 1);
+            }
+            assert.equal(await history.locator('.tdh-nav button').count(), 3);
+            const settingsButton = history.locator('.tdh-setting');
+            assert.equal(await settingsButton.count(), 1);
+            assert.equal(await settingsButton.getAttribute('aria-label'), translations['plugin.pomodorosettings']);
+            await settingsButton.click();
+            const center = page.locator('#tomato-settings-dialog');
+            assert.equal(await history.isVisible(), false);
+            assert.equal(await page.locator('#tomy-tomato-history-backdrop').isVisible(), false);
+            assert.equal(await center.locator('[data-tab=main]').getAttribute('aria-pressed'), 'true');
+            await center.locator('[data-tab=timeline]').click();
+            assert.ok(await center.locator('.tcs-preview').isVisible());
+            await center.locator('.tcs-close').click();
+            assert.ok(await history.isVisible());
+            await history.locator('.tdh-primary').click();
+            assert.ok(await history.locator('.tdh-edit-switch input').isChecked());
+            await history.locator('.tdh-outline').click();
+            const precise = history.locator('dialog');
+            await precise.locator('select').selectOption('0');
+            await precise.locator('input[type=time]').first().fill('09:00');
+            await precise.locator('input[type=time]').last().fill('09:25');
+            await precise.locator('[type=submit]').click();
+            await precise.waitFor({ state: 'detached' });
+            assert.equal(await history.locator('.tdh-editor-seg').count(), 1);
+            assert.deepEqual(await page.evaluate(() => historyRows.map(r => [r.mode, r.durationMin, r.routineButtonId])), [['countdown', 25, 'work']]);
+            await history.locator('.tdh-outline').click();
+            await precise.locator('input[type=time]').first().fill('09:10');
+            await precise.locator('input[type=time]').last().fill('09:30');
+            await precise.locator('[type=submit]').click();
+            assert.equal(await precise.locator('[role=alert]').innerText(), translations['history.busy']);
+            assert.equal(await page.evaluate(() => historyRows.length), 1);
+            await page.keyboard.press('Escape');
+            await precise.waitFor({ state: 'detached' });
+            await history.locator('.tdh-primary').click();
+            assert.equal(await history.locator('.tdh-record').count(), 1);
+            await history.locator('.tdh-nav button').first().click();
+            assert.equal(await history.locator('.tdh-chart button').count(), 30);
+            await history.locator('.tdh-tools select').last().selectOption('7');
+            assert.equal(await history.locator('.tdh-chart button').count(), 7);
+            const tables = history.locator('.tdh-stats-table');
+            const headers = tables.first().locator('th');
+            assert.equal(await headers.count(), 9);
+            assert.equal(await headers.nth(1).textContent(), translations['history.goalRate']);
+            assert.equal(await headers.nth(2).textContent(), translations['history.focus']);
+            assert.equal(await headers.nth(4).textContent(), translations['history.tomatoTime']);
+            assert.equal(await tables.first().locator('tbody td:nth-child(2)').textContent(), '14%', '25 min toward a 3 h goal');
+            const days = await page.evaluate(async () => {
+                const date = historyRows[0].date;
+                historyRows.push({ date, mode: 'stopwatch', start: date + 'T10:00:00', end: date + 'T10:55:00', durationMin: 55 });
+                __tomatoI18nTest.settings().dailyFocusTargetMinutes = 60;
+                await __tomatoI18nTest.showHistoryDialog('summary');
+                const now = new Date();
+                return [1, now.getDay() || 7, now.getDate()];
+            });
+            await history.locator('.tdh-section .tdh-segments button').last().click();
+            assert.equal(await tables.count(), 3);
+            assert.deepEqual(await tables.locator('tbody td:nth-child(2)').allTextContents(),
+                days.map(count => Math.round(100 * 80 / (60 * count)) + '%'), 'combined focus, with no future days in this week or month');
+            assert.equal(await tables.first().locator('progress').evaluate(el => el.value), 100);
+            await history.locator('.tdh-nav button').nth(1).click();
+            await history.locator('.tdh-section .tdh-segments button').last().click();
+            assert.equal(await history.locator('.tdh-ring').count(), 3);
+            assert.ok(await history.locator('.tdh-rail').evaluate(el => el.scrollWidth <= el.clientWidth));
+            if (!mobile) {
+                await page.mouse.click(8, 8);
+                assert.equal(await history.count(), 0, 'backdrop click closes desktop history');
+            }
             await page.close();
         }
         assert.deepEqual(missing, [], 'No missing messages');
         assert.deepEqual(errors, [], 'No runtime errors');
-        console.log('English/Chinese settings, synchronized language selection, save rollback, custom names, reminder panel and desktop floating window passed at 1100/390/320px');
+        console.log('English/Chinese settings, synchronized language selection, save rollback, custom names, reminder panel, desktop floating window and history pages passed at 1100/390/320px');
     } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -24,9 +24,18 @@ jobs:
         run: pwsh -ExecutionPolicy Bypass -File ./build.ps1
       - name: Verify packaged artifact and languages
         run: python3 scripts/verify-package.py
+      - name: Read release notes from annotated tag
+        if: github.event_name == 'push'
+        id: notes
+        run: |
+          if [ "$(git cat-file -t "$GITHUB_REF")" = tag ]; then
+            git for-each-ref --format='%(contents)' "$GITHUB_REF" > "$RUNNER_TEMP/notes.md"
+            echo "path=$RUNNER_TEMP/notes.md" >> "$GITHUB_OUTPUT"
+          fi
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           files: package.zip
+          body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: true
           fail_on_unmatched_files: true

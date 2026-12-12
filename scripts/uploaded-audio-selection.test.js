@@ -64,6 +64,7 @@ function context() {
     vm.runInContext(
         extract('    async function __tomatoReadDir(', '    async function __tomatoRenamePath(')
         + extract('    function clampAudioVolume(', '    async function initAudio()')
+        + extract('    function settingsSwitch(', '    function createSettingsNav(')
         + extract('    function createUploadedAudioPicker(', '    function renderTaskBlockSettings('), c);
     c.initAudio = async () => {};
     c.initBackgroundAudio = async () => {};

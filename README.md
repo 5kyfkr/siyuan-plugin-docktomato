@@ -6,6 +6,19 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
+## 2.5.2 Release notes
+
+- **Redesigned history**
+  - Pick a date in the sidebar calendar to see its records. Switch between bar and line charts for the last 7, 30 or 90 days, or the last 30 days with records.
+  - Daily, weekly and monthly tables now show goal progress based on both Pomodoro and stopwatch time. Compare focus and breaks by group in Routine statistics.
+  - Use **Exact times** in Daily records to enter start and end times. The editor checks for overlaps before saving.
+- **Redesigned Pomodoro settings**
+  - General settings are grouped by purpose and device. Preview timeline changes live. Unapplied range and size changes survive tab switches, and you’ll be prompted before discarding them.
+- Improved narrow-screen layouts and timeline animations. Fixed weekly date shifts in some time zones, a missing time indicator after range changes, and alerts playing at zero volume.
+
+<details>
+<summary>Previous updates (click to expand)</summary>
+
 ## 2.5.1 Release notes
 
 - **Remember your focus period filter**
@@ -14,9 +27,6 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
   - See focus time, session count, breaks, and distractions at a glance, with a breakdown of Pomodoros, stopwatch sessions, and linked tasks.
 - Updated history record colors and moved **Timeline settings** beside **Pomodoro settings** in the top-right corner.
 - Fixed the Routine statistics pie chart legend being clipped on narrow screens.
-
-<details>
-<summary>Previous updates (click to expand)</summary>
 
 ## 2.5.0 Release notes
 
@@ -114,24 +124,38 @@ Keep the plugin folder name when updating. Both languages use the same plugin id
 
 ## Interface language
 
-Open **Dock Tomato settings → General → Interface language** and choose **Follow SiYuan**, **简体中文**, or **English**. Click **Reload interface** after saving to apply the choice. Unsupported SiYuan languages fall back to English.
+Open **Dock Tomato settings → General → System & data → Interface language** and choose **Follow SiYuan**, **简体中文**, or **English**. Click **Reload interface** after saving to apply the choice. Unsupported SiYuan languages fall back to English.
 
 The choice is saved in synchronized plugin settings and shared across devices. Follow SiYuan uses each device's SiYuan language. Allow SiYuan to sync before reloading another device. Task titles, custom routine and group names, notes, attribute names, stored dates, and time zones keep their original meaning.
 
 ## Start timing
 
 1. Open the timer from the desktop status bar or the mobile document header.
-2. Choose a Pomodoro duration, a focus stopwatch, or a break. Set default durations and quick presets under General settings.
+2. Choose a Pomodoro duration, a focus stopwatch, or a break. Set default durations and quick presets under **General → Timers**.
 3. Pause, resume, or finish from the timer controls. Record a distraction when needed; extending a Pomodoro by one minute is configurable.
-4. Use a block or database menu to start a timer linked to a task. Supported task focus attributes update through the existing integration.
+4. Use a block or database menu to start a timer linked to a task.
 
 Desktop settings control the floating window's visibility, style, color mode, opacity, and size. Mobile provides a draggable floating timer. Closing a floating window keeps the timer running.
 
+### Linked task attributes
+
+**Task blocks → Accumulate focus time on task blocks** controls whether the plugin writes to linked tasks. Depending on your settings, it adds focus time in hours (`custom-tomato-time`) or minutes (`custom-tomato-minutes`) and completed Pomodoros (`custom-tomato-count`). Estimates (`custom-tomato-estimate-count`) are set separately and do not increase with time. These are the default attribute names.
+
+Turning this off stops writes to all four attributes. Existing values, timers, task links and history are unaffected.
+
 ## Timeline, routines, and history
 
-The bottom timeline shows focus, breaks, and routine activities. Add routine buttons, assign groups, change their order, and optionally link them to blocks. Timeline settings control the visible range, ticks, colors, and expansion area.
+The bottom timeline shows focus, breaks, and routine activities. Add routine buttons, assign groups, change their order, and optionally link them to blocks.
 
-Open **History & statistics** to review sessions and daily, weekly, or monthly totals. Optional focus periods filter statistics to configured weekdays and time ranges. You can correct or remove records and export supported history as an ICS calendar file. Back up history before clearing it or making large edits.
+**Timeline** settings are grouped into **Time range**, **Colors & effects**, **Size & labels**, and **Lumina integration**. Choose **Apply range & size** after changing visible or hidden hours, tick interval, height, opacity, or the desktop expansion area. Switching categories keeps your draft. Closing the window lets you discard it or keep editing. Colors and effects apply immediately and are not reverted when you discard a draft.
+
+Open **History & statistics** to switch between three views. The desktop sidebar shows a monthly calendar and today's goal. On mobile, navigation and the edit switch move to the top.
+
+- **Focus statistics** filters by all time or a configured focus period. The trend covers 7, 30 or 90 calendar days or the last 30 recorded days. Daily, weekly and monthly tables retain the full filtered history. Goal progress combines Pomodoro and stopwatch time and divides it by the current daily goal multiplied by the number of calendar days. The current week and month count only days through today.
+- **Routine statistics** compares focus, breaks and unrecorded time for preset or custom dates. Expand a group to inspect its routines. Excluding unrecorded time also adjusts the percentages.
+- **Daily records** lets you select an empty day. Selecting a gap in the overview positions the editor without adding a record. Use **Add record** or **Edit mode**, choose a routine and duration, then click empty slots to add records. Use **Exact times** for explicit start and end times. Idle records are excluded from totals. Drag a record or its edges to adjust the interval. Undo restores the last drag on that day.
+
+To adjust the timeline, open **Pomodoro settings** in the header and select **Timeline**. Display preferences include the daily goal, filters, grouping and deletion confirmation. The More menu offers ICS export and clearing history. Back up history first: deleting a day also removes records hidden by filters.
 
 ## Reminders
 

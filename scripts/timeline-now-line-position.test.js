@@ -47,6 +47,9 @@ renderAt(900);
 assert.equal(line.style.transform, 'translate3d(160px, 0, 0)', 'hidden-time compression must retain its mapped position');
 renderAt(180);
 assert.equal(line.style.display, 'none', 'the indicator must remain hidden within compressed-away time');
+renderAt(180, {rangeStartMin: 120, rangeEndMin: 240, shouldApplyCustomRange: true});
+assert.equal(line.style.display, 'block', 'custom ranges must restore an indicator hidden in full-day mode');
+assert.equal(line.style.transform, 'translate3d(160px, 0, 0)');
 assert.equal(line.style.left, undefined, 'timer updates must no longer animate layout coordinates');
 
 console.log('timeline now-line position tests passed');

@@ -3093,46 +3093,12 @@
             return;
         }
 
+        if (!dialog.isConnected) return;
         historyState.allRecords = allRecords;
-
-        let filteredRecords = allRecords;
-        try {
-            if (!userSettings.showBreakRecords) {
-                filteredRecords = filteredRecords.filter(r => hasLuminaHistoryRecords(r) || (r.mode !== 'break' && r.mode !== 'stopwatch-break'));
-            }
-            if (!userSettings.showIdleRecords) {
-                filteredRecords = filteredRecords.filter(r => hasLuminaHistoryRecords(r) || r?.mode !== 'idle');
-            }
-            if (userSettings.hideShortRecords) {
-                filteredRecords = filteredRecords.filter(r => hasLuminaHistoryRecords(r) || !isSubMinuteHistoryRecord(r));
-            }
-        } catch (e) {}
-
-        const dateList = buildHistoryDateList(filteredRecords);
-
-        historyState.filteredRecords = filteredRecords;
-        historyState.dateList = dateList;
-
-        try {
-            const cur = String(historyState.currentPage || 'summary');
-            let nextPage = cur;
-            if (cur === 'today') {
-                const todayKey = formatDateKey(new Date());
-                if (!dateList.includes(todayKey)) nextPage = 'summary';
-            } else if (cur === 'yesterday') {
-                const k = formatDateKey(new Date(Date.now() - 86400000));
-                if (!dateList.includes(k)) nextPage = 'summary';
-            } else if (cur === 'day-before-yesterday') {
-                const k = formatDateKey(new Date(Date.now() - 172800000));
-                if (!dateList.includes(k)) nextPage = 'summary';
-            } else if (/^\d{4}-\d{2}-\d{2}$/.test(cur)) {
-                if (!dateList.includes(cur)) nextPage = 'summary';
-            }
-            historyState.currentPage = nextPage;
-        } catch (e) {}
-
-        try { updatePageButtons(); } catch (e) {}
-        try { showPage(historyState.currentPage || 'summary'); } catch (e) {}
+        historyState.filteredRecords = filterVisibleHistory(allRecords);
+        historyState.dateList = buildHistoryDateList(historyState.filteredRecords);
+        restoreStatsFilterState();
+        showPage(historyState.currentPage || 'summary');
     }
 
     function buildSyncSignature(st) {
@@ -5769,18 +5735,25 @@
         return userSettings;
     }
 
-    async function saveUserSettings() {
+    async function saveUserSettings(timelinePatch = null) {
         try { refreshDockTomatoFocusAPI(); } catch (e) {}
-        const snapshot = JSON.stringify(userSettings, null, 2);
         const saved = await __tomatoQueueFileWrite(SETTINGS_FILE_PATH, async () => {
+            // 在队列内取快照，后续即时保存才能包含已成功应用的时间轴更改。
+            const settings = timelinePatch
+                ? { ...userSettings, timeline: { ...userSettings.timeline, ...timelinePatch } }
+                : userSettings;
+            const snapshot = JSON.stringify(settings, null, 2);
             try {
                 try { await __tomatoEnsureDir(PLUGIN_STORAGE_DIR); } catch (e) {}
                 const ok = await __tomatoPutFileText(SETTINGS_FILE_PATH, snapshot);
                 if (!ok) throw new Error(__tt("timer.siyuanApiSaveFailed"));
+                if (timelinePatch) Object.assign(userSettings.timeline, timelinePatch);
                 return true;
             } catch (e) {
                 Logger.error('保存设置失败:', e);
-                try { localStorage.setItem('tomato-user-settings', snapshot); } catch (localError) {}
+                try {
+                    localStorage.setItem('tomato-user-settings', timelinePatch ? JSON.stringify(userSettings, null, 2) : snapshot);
+                } catch (localError) {}
                 return false;
             }
         });
@@ -9802,6 +9775,7 @@
             startPercent = normalized.startPercent;
             widthPercent = normalized.widthPercent;
             render();
+            root.dispatchEvent(new Event('input', { bubbles: true }));
         };
 
         const moveRegion = (nextStart) => {
@@ -9935,185 +9909,52 @@
     }
 
     function showTimelineSettingsDialog() {
-        removeById('tomato-timeline-settings-dialog', 'tomato-timeline-settings-backdrop');
+        showSettingsDialog('timeline');
+    }
+
+    function renderTimelineSettings(panel, saveBtn, onDraftChange) {
+        panel.id = 'tomato-timeline-settings-dialog';
         const isMobile = isMobileDevice();
-
-        const ensureTimelineDefaults = () => {
-            if (!userSettings.timeline) userSettings.timeline = {};
-            if (typeof userSettings.timeline.enabled !== 'boolean') userSettings.timeline.enabled = false;
-            if (typeof userSettings.timeline.enableBreathing !== 'boolean') userSettings.timeline.enableBreathing = true;
-            // 🔧 新增：折叠态流光效果配置，默认开启
-            if (typeof userSettings.timeline.enableShimmerFlow !== 'boolean') userSettings.timeline.enableShimmerFlow = true;
-            if (typeof userSettings.timeline.shimmerDuration !== 'number' || !Number.isFinite(userSettings.timeline.shimmerDuration)) userSettings.timeline.shimmerDuration = 8;
-            userSettings.timeline.shimmerDuration = Math.max(5, Math.min(20, Number(userSettings.timeline.shimmerDuration) || 8));
-            if (typeof userSettings.timeline.shimmerWidth !== 'number' || !Number.isFinite(userSettings.timeline.shimmerWidth)) userSettings.timeline.shimmerWidth = 5; // 默认 5%
-            if (!userSettings.timeline.shimmerColor) userSettings.timeline.shimmerColor = '#ffffff'; // 默认白色
-            // 🔧 新增：折叠态流光效果配置，默认开启
-            if (typeof userSettings.timeline.enableShimmerFlow !== 'boolean') userSettings.timeline.enableShimmerFlow = true;
-            if (typeof userSettings.timeline.shimmerDuration !== 'number' || !Number.isFinite(userSettings.timeline.shimmerDuration)) userSettings.timeline.shimmerDuration = 8;
-            userSettings.timeline.shimmerDuration = Math.max(5, Math.min(20, Number(userSettings.timeline.shimmerDuration) || 8));
-            if (typeof userSettings.timeline.shimmerWidth !== 'number' || !Number.isFinite(userSettings.timeline.shimmerWidth)) userSettings.timeline.shimmerWidth = 5; // 默认 5%
-            if (!userSettings.timeline.shimmerColor) userSettings.timeline.shimmerColor = '#ffffff'; // 默认白色
-            if (typeof userSettings.timeline.enableHighlightGlassEffect !== 'boolean') userSettings.timeline.enableHighlightGlassEffect = true;
-            if (typeof userSettings.timeline.enableHighlightRoundedCorners !== 'boolean') userSettings.timeline.enableHighlightRoundedCorners = true;
-            if (typeof userSettings.timeline.glassIntensity !== 'number' || !Number.isFinite(userSettings.timeline.glassIntensity)) userSettings.timeline.glassIntensity = 0.7;
-            userSettings.timeline.glassIntensity = Math.max(0, Math.min(1, Number(userSettings.timeline.glassIntensity) || 0.7));
-            if (!userSettings.timeline.startTime) userSettings.timeline.startTime = '08:00';
-            if (!userSettings.timeline.endTime) userSettings.timeline.endTime = '24:00';
-            if (!userSettings.timeline.scaleMinutes) userSettings.timeline.scaleMinutes = 60;
-            if (isMobile && Number(userSettings.timeline.scaleMinutes) !== 60) userSettings.timeline.scaleMinutes = 60;
-            if (!userSettings.timeline.hiddenTimeRange || typeof userSettings.timeline.hiddenTimeRange !== 'object') {
-                userSettings.timeline.hiddenTimeRange = { enabled: false, start: '00:00', end: '06:00' };
-            } else {
-                if (typeof userSettings.timeline.hiddenTimeRange.enabled !== 'boolean') userSettings.timeline.hiddenTimeRange.enabled = false;
-                if (!userSettings.timeline.hiddenTimeRange.start) userSettings.timeline.hiddenTimeRange.start = '00:00';
-                if (!userSettings.timeline.hiddenTimeRange.end) userSettings.timeline.hiddenTimeRange.end = '06:00';
-            }
-            if (!userSettings.timeline.color) userSettings.timeline.color = '#AECBFA';
-            if (userSettings.timeline.customColors == null) userSettings.timeline.customColors = null;
-            if (userSettings.timeline.customColors && (typeof userSettings.timeline.customColors !== 'object')) userSettings.timeline.customColors = null;
-            if (!userSettings.timeline.highlightColors || typeof userSettings.timeline.highlightColors !== 'object') {
-                userSettings.timeline.highlightColors = {
-                    tomato: '#F44336',
-                    stopwatch: '#00C853',
-                    break: '#9E9E9E'
-                };
-            }
-            if (!userSettings.timeline.highlightColors.tomato) userSettings.timeline.highlightColors.tomato = '#F44336';
-            if (!userSettings.timeline.highlightColors.stopwatch) userSettings.timeline.highlightColors.stopwatch = '#00C853';
-            if (!userSettings.timeline.highlightColors.break) userSettings.timeline.highlightColors.break = '#9E9E9E';
-            // 🔧 新增：日常事务按钮颜色同步到时间轴的全局开关
-            if (typeof userSettings.timeline.syncRoutineButtonsHighlight !== 'boolean') userSettings.timeline.syncRoutineButtonsHighlight = true;
-            if (typeof userSettings.timeline.collapsedHeightPx !== 'number') userSettings.timeline.collapsedHeightPx = 7;
-            if (typeof userSettings.timeline.expandedHeightPx !== 'number') userSettings.timeline.expandedHeightPx = 27;
-            if (typeof userSettings.timeline.hotAreaHeightPx !== 'number') userSettings.timeline.hotAreaHeightPx = 15;
-            normalizeTimelineExpandTriggerSettings(userSettings.timeline);
-            if (typeof userSettings.timeline.collapsedOpacity !== 'number') userSettings.timeline.collapsedOpacity = 0.7;
-            if (typeof userSettings.timeline.expandedOpacity !== 'number') userSettings.timeline.expandedOpacity = 1;
-            ensureTimelineLuminaLinkSettings();
+        ensureTimelineSettings();
+        const saveTimelineSettings = async patch => {
+            const saved = await saveUserSettings(patch);
+            if (!saved && panel.isConnected) showToast(__tt('timer.siyuanApiSaveFailed'), 3000);
+            return saved;
         };
-
-        const parseTimeToMinutes = (timeStr) => {
-            const raw = String(timeStr || '').trim();
-            if (!raw) return null;
-            if (raw === '24:00') return 1440;
-            const m = raw.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
-            if (!m) return null;
-            const hh = Number(m[1]);
-            const mm = Number(m[2]);
-            return hh * 60 + mm;
-        };
-
-        ensureTimelineDefaults();
-
-        const backdrop = document.createElement('div');
-        backdrop.id = 'tomato-timeline-settings-backdrop';
-        backdrop.style.cssText = `
-            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-            background: rgba(0, 0, 0, 0.4); z-index: 2147483649;
-        `;
-
-        const dialog = document.createElement('div');
-        dialog.id = 'tomato-timeline-settings-dialog';
-        dialog.style.cssText = `
-            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
-            background: var(--b3-theme-background); border: 1px solid var(--b3-theme-surface-light);
-            border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.25); z-index: 2147483650;
-            padding: 0; width: 360px; max-width: calc(100vw - 24px);
-            display: flex; flex-direction: column; pointer-events: auto;
-            color: var(--b3-theme-on-background);
-            max-height: calc(100vh - 24px);
-        `;
-
-        const header = document.createElement('div');
-        header.style.cssText = `
-            padding: 16px; border-bottom: 1px solid var(--b3-theme-surface-light);
-            display: flex; justify-content: space-between; align-items: center;
-        `;
-
-        const title = document.createElement('div');
-        title.textContent = __tt("timer.timelinesettings");
-        title.style.cssText = `font-weight: bold; font-size: 16px;`;
-        header.appendChild(title);
-
-        const closeBtn = document.createElement('div');
-        closeBtn.innerHTML = '×';
-        closeBtn.style.cssText = `cursor: pointer; font-size: 20px; line-height: 1; padding: 4px;`;
-        closeBtn.onclick = () => {
-            dialog.remove();
-            backdrop.remove();
-        };
-        header.appendChild(closeBtn);
-        dialog.appendChild(header);
-
-        const tabs = document.createElement('div');
-        tabs.style.cssText = `
-            display: flex; gap: 6px; padding: 10px 12px 0;
-            border-bottom: 1px solid var(--b3-theme-surface-light);
-        `;
-        const createTabBtn = (labelText, pageName) => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.textContent = labelText;
-            btn.dataset.page = pageName;
-            btn.style.cssText = `
-                flex: 1; padding: 8px 10px; border: none; border-radius: 6px 6px 0 0;
-                background: transparent; color: var(--b3-theme-on-background);
-                cursor: pointer; font-size: 13px;
-            `;
-            return btn;
-        };
-        const basicTabBtn = createTabBtn(__tt("timer.basicSettings"), 'basic');
-        const luminaTabBtn = createTabBtn(__tt("timer.luminaIntegration"), 'lumina');
-        tabs.appendChild(basicTabBtn);
-        tabs.appendChild(luminaTabBtn);
-        dialog.appendChild(tabs);
-
-        const content = document.createElement('div');
-        content.style.cssText = `padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;`;
-
+        const basic = settingsElement('div', 'group');
+        const style = settingsElement('div', 'group');
+        const layout = settingsElement('div', 'group');
+        const luminaContent = settingsElement('div', 'group');
+        const sections = [
+            ['basic', __tt('center.range'), null, basic],
+            ['style', __tt('center.style'), null, style],
+            ['layout', __tt('center.layout'), null, layout],
+            ['lumina', __tt('timer.luminaIntegration'), null, luminaContent]
+        ];
+        const preview = settingsElement('div', 'preview');
+        panel.appendChild(preview);
         const row = (labelText, inputEl) => {
-            const r = document.createElement('div');
-            r.style.cssText = `display: flex; align-items: center; justify-content: space-between; gap: 12px;`;
-            const label = document.createElement('div');
-            label.textContent = labelText;
-            label.style.cssText = `font-size: 13px; opacity: 0.9;`;
-            r.appendChild(label);
-            r.appendChild(inputEl);
+            const r = settingsElement('div', 'row');
+            const label = settingsElement('span', 'label', labelText);
+            if (inputEl.matches('input,select')) inputEl.setAttribute('aria-label', labelText);
+            else inputEl.querySelector('input[type=range]')?.setAttribute('aria-label', labelText);
+            r.append(label, inputEl);
             return r;
         };
 
-        const rowStack = (labelText, inputEl) => {
-            const r = document.createElement('div');
-            r.style.cssText = `display: flex; flex-direction: column; align-items: stretch; gap: 8px;`;
-            const label = document.createElement('div');
-            label.textContent = labelText;
-            label.style.cssText = `font-size: 13px; opacity: 0.9;`;
-            r.appendChild(label);
-            r.appendChild(inputEl);
+        const stackedRow = (label, element) => {
+            const r = row(label, element);
+            r.classList.add('tcs-stack');
             return r;
         };
-
-        const luminaContent = document.createElement('div');
-        luminaContent.style.cssText = `padding: 16px; display: none; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;`;
-
         const luminaCfg = getTimelineLuminaLinkSettings();
-        const luminaEnabledInput = document.createElement('input');
-        luminaEnabledInput.type = 'checkbox';
-        luminaEnabledInput.checked = luminaCfg.enabled === true;
-        luminaEnabledInput.style.cssText = `cursor: pointer; transform: scale(1.15);`;
+        const luminaEnabledInput = settingsSwitch(luminaCfg.enabled === true);
         luminaContent.appendChild(row(__tt("timer.enableLuminaIntegration"), luminaEnabledInput));
 
-        const luminaAttachHistoryInput = document.createElement('input');
-        luminaAttachHistoryInput.type = 'checkbox';
-        luminaAttachHistoryInput.checked = luminaCfg.attachToHistory !== false;
-        luminaAttachHistoryInput.style.cssText = `cursor: pointer; transform: scale(1.15);`;
+        const luminaAttachHistoryInput = settingsSwitch(luminaCfg.attachToHistory !== false);
         luminaContent.appendChild(row(__tt("timer.saveToPomodoroHistory"), luminaAttachHistoryInput));
 
-        const luminaAppendStatusInput = document.createElement('input');
-        luminaAppendStatusInput.type = 'checkbox';
-        luminaAppendStatusInput.checked = luminaCfg.appendTimerStatus !== false;
-        luminaAppendStatusInput.style.cssText = `cursor: pointer; transform: scale(1.15);`;
+        const luminaAppendStatusInput = settingsSwitch(luminaCfg.appendTimerStatus !== false);
         luminaContent.appendChild(row(__tt("timer.appendTimerStatus"), luminaAppendStatusInput));
 
         const luminaTargetStatus = document.createElement('div');
@@ -10123,7 +9964,7 @@
             font-size: 12px; line-height: 1.5; word-break: break-all;
         `;
         luminaTargetStatus.textContent = __tt("timer.checkingTheLuminaDestination");
-        luminaContent.appendChild(rowStack(__tt("timer.currentwritetarget"), luminaTargetStatus));
+        luminaContent.appendChild(stackedRow(__tt("timer.currentwritetarget"), luminaTargetStatus));
 
         const luminaSaveRow = document.createElement('div');
         luminaSaveRow.style.cssText = `display: flex; gap: 8px;`;
@@ -10153,10 +9994,14 @@
                 el.style.opacity = disabled ? '0.55' : '1';
             });
         };
+        let luminaRequest = 0;
         const refreshLuminaTargetStatus = async () => {
+            if (!luminaContent.isConnected) return;
+            const request = ++luminaRequest;
             luminaTargetStatus.textContent = __tt("timer.checkingTheLuminaDestination");
             luminaTargetStatus.style.color = 'var(--b3-theme-on-surface)';
             const result = await describeTimelineLuminaTarget();
+            if (request !== luminaRequest || !luminaContent.isConnected) return;
             luminaTargetStatus.textContent = result.text;
             luminaTargetStatus.style.color = result.ok ? 'var(--b3-theme-on-surface)' : 'var(--b3-theme-error)';
         };
@@ -10166,32 +10011,30 @@
             cfg.attachToHistory = luminaAttachHistoryInput.checked !== false;
             cfg.appendTimerStatus = luminaAppendStatusInput.checked !== false;
             syncLuminaInputsDisabled();
-            await saveUserSettings();
+            const saved = await saveTimelineSettings();
             try {
                 const toolbar = document.getElementById('tomato-routine-toolbar');
                 if (toolbar) renderRoutineButtons(toolbar);
             } catch (e) {}
             try { if (userSettings.timeline?.enabled) updateTimelineBar(true); } catch (e) {}
             await refreshLuminaTargetStatus();
+            return saved;
         };
         luminaEnabledInput.onchange = saveLuminaSettingsFromDialog;
         luminaAttachHistoryInput.onchange = saveLuminaSettingsFromDialog;
         luminaAppendStatusInput.onchange = saveLuminaSettingsFromDialog;
         luminaRefreshBtn.onclick = refreshLuminaTargetStatus;
         luminaSaveBtn.onclick = async () => {
-            await saveLuminaSettingsFromDialog();
+            if (!await saveLuminaSettingsFromDialog()) return;
             showToast(__tt("timer.luminaIntegrationSettingsSaved"), 1500);
         };
         syncLuminaInputsDisabled();
 
-        const enabledInput = document.createElement('input');
-        enabledInput.type = 'checkbox';
-        enabledInput.checked = !!userSettings.timeline.enabled;
-        enabledInput.style.cssText = `cursor: pointer; transform: scale(1.15);`;
+        const enabledInput = settingsSwitch(userSettings.timeline.enabled);
         enabledInput.onchange = async () => {
-            ensureTimelineDefaults();
+            ensureTimelineSettings();
             userSettings.timeline.enabled = enabledInput.checked;
-            await saveUserSettings();
+            await saveTimelineSettings();
             if (userSettings.timeline.enabled) {
                 startTimelineLoop();
                 updateTimelineBar();
@@ -10201,35 +10044,29 @@
             }
             updateProgressBar();
         };
-        content.appendChild(row(__tt("timer.enabletimelinefeature"), enabledInput));
+        basic.appendChild(row(__tt("timer.enabletimelinefeature"), enabledInput));
 
-        const breathingInput = document.createElement('input');
-        breathingInput.type = 'checkbox';
-        breathingInput.checked = userSettings.timeline.enableBreathing !== false;
-        breathingInput.style.cssText = `cursor: pointer; transform: scale(1.15);`;
+        const breathingInput = settingsSwitch(userSettings.timeline.enableBreathing !== false);
         breathingInput.onchange = async () => {
-            ensureTimelineDefaults();
+            ensureTimelineSettings();
             userSettings.timeline.enableBreathing = breathingInput.checked;
-            await saveUserSettings();
+            await saveTimelineSettings();
             updateProgressBar();
             // 修改呼吸开关后立即刷新时间轴
             if (userSettings.timeline.enabled) updateTimelineBar(true);
         };
-        content.appendChild(row(__tt("timer.timelineBreathingEffect"), breathingInput));
+        style.appendChild(row(__tt("timer.timelineBreathingEffect"), breathingInput));
 
         // 🔧 新增：折叠态流光效果开关
-        const shimmerFlowInput = document.createElement('input');
-        shimmerFlowInput.type = 'checkbox';
-        shimmerFlowInput.checked = userSettings.timeline.enableShimmerFlow !== false; // 默认开启
-        shimmerFlowInput.style.cssText = `cursor: pointer; transform: scale(1.15);`;
+        const shimmerFlowInput = settingsSwitch(userSettings.timeline.enableShimmerFlow !== false);
         shimmerFlowInput.onchange = async () => {
-            ensureTimelineDefaults();
+            ensureTimelineSettings();
             userSettings.timeline.enableShimmerFlow = shimmerFlowInput.checked;
-            await saveUserSettings();
+            await saveTimelineSettings();
             syncShimmerDurationDisabled();
             if (userSettings.timeline.enabled) updateTimelineBar(true);
         };
-        content.appendChild(row(__tt("timer.glowEffectWhenCollapsed"), shimmerFlowInput));
+        style.appendChild(row(__tt("timer.glowEffectWhenCollapsed"), shimmerFlowInput));
 
         // 🔧 新增：流光滑动时间设置
         const shimmerDurationWrap = document.createElement('div');
@@ -10260,14 +10097,14 @@
             renderShimmerDurationText();
         };
         shimmerDurationInput.onchange = async () => {
-            ensureTimelineDefaults();
+            ensureTimelineSettings();
             userSettings.timeline.shimmerDuration = Math.max(5, Math.min(20, Number(shimmerDurationInput.value) || 8));
-            await saveUserSettings();
+            await saveTimelineSettings();
             if (userSettings.timeline.enabled) updateTimelineBar(true);
         };
         shimmerDurationWrap.appendChild(shimmerDurationInput);
         shimmerDurationWrap.appendChild(shimmerDurationText);
-        content.appendChild(rowStack(__tt("timer.glowAnimationCycle"), shimmerDurationWrap));
+        style.appendChild(row(__tt("timer.glowAnimationCycle"), shimmerDurationWrap));
 
         // 🔧 新增：流光宽度设置
         const shimmerWidthWrap = document.createElement('div');
@@ -10290,14 +10127,14 @@
             renderShimmerWidthText();
         };
         shimmerWidthInput.onchange = async () => {
-            ensureTimelineDefaults();
+            ensureTimelineSettings();
             userSettings.timeline.shimmerWidth = Math.max(1, Math.min(50, Number(shimmerWidthInput.value) || 5));
-            await saveUserSettings();
+            await saveTimelineSettings();
             if (userSettings.timeline.enabled) updateTimelineBar(true);
         };
         shimmerWidthWrap.appendChild(shimmerWidthInput);
         shimmerWidthWrap.appendChild(shimmerWidthText);
-        content.appendChild(rowStack(__tt("timer.glowWidth"), shimmerWidthWrap));
+        style.appendChild(row(__tt("timer.glowWidth"), shimmerWidthWrap));
 
         // 🔧 新增：流光颜色设置
         let shimmerColorControl;
@@ -10306,9 +10143,9 @@
                 __tt("timer.glowColor"), // labelText
                 userSettings.timeline.shimmerColor || '#ffffff', // initialColor
                 async (newColor) => {
-                    ensureTimelineDefaults();
+                    ensureTimelineSettings();
                     userSettings.timeline.shimmerColor = newColor;
-                    await saveUserSettings();
+                    await saveTimelineSettings();
                     if (userSettings.timeline.enabled) updateTimelineBar(true);
                 },
                 { showHexText: false, defaultColor: '#ffffff' }
@@ -10320,13 +10157,13 @@
             shimmerColorControl.value = userSettings.timeline.shimmerColor || '#ffffff';
             shimmerColorControl.style.cssText = `cursor: pointer; height: 28px; width: 60px; padding: 0; border: none;`;
             shimmerColorControl.onchange = async () => {
-                ensureTimelineDefaults();
+                ensureTimelineSettings();
                 userSettings.timeline.shimmerColor = shimmerColorControl.value;
-                await saveUserSettings();
+                await saveTimelineSettings();
                 if (userSettings.timeline.enabled) updateTimelineBar(true);
             };
         }
-        content.appendChild(row(__tt("timer.glowColor"), shimmerColorControl));
+        style.appendChild(row(__tt("timer.glowColor"), shimmerColorControl));
 
         // 同步禁用状态
         const syncAllShimmerDisabled = () => {
@@ -10357,14 +10194,11 @@
         };
         syncAllShimmerDisabled(); // 初始化状态
 
-        const glassEffectInput = document.createElement('input');
-        glassEffectInput.type = 'checkbox';
-        glassEffectInput.checked = userSettings.timeline.enableHighlightGlassEffect !== false;
-        glassEffectInput.style.cssText = `cursor: pointer; transform: scale(1.15);`;
+        const glassEffectInput = settingsSwitch(userSettings.timeline.enableHighlightGlassEffect !== false);
         glassEffectInput.onchange = async () => {
-            ensureTimelineDefaults();
+            ensureTimelineSettings();
             userSettings.timeline.enableHighlightGlassEffect = glassEffectInput.checked;
-            await saveUserSettings();
+            await saveTimelineSettings();
             syncGlassIntensityDisabled();
             try { if (userSettings.timeline.enabled) updateTimelineBar(true); } catch (e) {}
             try {
@@ -10372,19 +10206,16 @@
                 if (routineToolbar) renderRoutineButtons(routineToolbar);
             } catch (e) {}
         };
-        content.appendChild(row(__tt("timer.highlightGlassEffect"), glassEffectInput));
+        style.appendChild(row(__tt("timer.highlightGlassEffect"), glassEffectInput));
 
-        const roundedCornersInput = document.createElement('input');
-        roundedCornersInput.type = 'checkbox';
-        roundedCornersInput.checked = userSettings.timeline.enableHighlightRoundedCorners !== false;
-        roundedCornersInput.style.cssText = `cursor: pointer; transform: scale(1.15);`;
+        const roundedCornersInput = settingsSwitch(userSettings.timeline.enableHighlightRoundedCorners !== false);
         roundedCornersInput.onchange = async () => {
-            ensureTimelineDefaults();
+            ensureTimelineSettings();
             userSettings.timeline.enableHighlightRoundedCorners = roundedCornersInput.checked;
-            await saveUserSettings();
+            await saveTimelineSettings();
             try { if (userSettings.timeline.enabled) updateTimelineBar(true); } catch (e) {}
         };
-        content.appendChild(row(__tt("timer.highlightCornerRadiusExpanded"), roundedCornersInput));
+        style.appendChild(row(__tt("timer.highlightCornerRadiusExpanded"), roundedCornersInput));
 
         const glassIntensityWrap = document.createElement('div');
         glassIntensityWrap.style.cssText = `display: flex; align-items: center; gap: 8px;`;
@@ -10414,9 +10245,9 @@
             renderGlassIntensityText();
         };
         glassIntensityInput.onchange = async () => {
-            ensureTimelineDefaults();
+            ensureTimelineSettings();
             userSettings.timeline.glassIntensity = Math.max(0, Math.min(1, Number(glassIntensityInput.value) || 0));
-            await saveUserSettings();
+            await saveTimelineSettings();
             try { if (userSettings.timeline.enabled) updateTimelineBar(true); } catch (e) {}
             try {
                 const routineToolbar = document.getElementById('tomato-routine-toolbar');
@@ -10425,19 +10256,17 @@
         };
         glassIntensityWrap.appendChild(glassIntensityInput);
         glassIntensityWrap.appendChild(glassIntensityText);
-        content.appendChild(rowStack(__tt("timer.glassEffectIntensity"), glassIntensityWrap));
+        style.appendChild(row(__tt("timer.glassEffectIntensity"), glassIntensityWrap));
 
         // 🔧 新增：日常事务按钮颜色同步到时间轴的全局开关
-        const syncRoutineHighlightInput = document.createElement('input');
-        syncRoutineHighlightInput.type = 'checkbox';
-        syncRoutineHighlightInput.checked = userSettings.timeline.syncRoutineButtonsHighlight !== false;
-        syncRoutineHighlightInput.style.cssText = `cursor: pointer; transform: scale(1.15);`;
+        const syncRoutineHighlightInput = settingsSwitch(userSettings.timeline.syncRoutineButtonsHighlight !== false);
         syncRoutineHighlightInput.onchange = async () => {
-            ensureTimelineDefaults();
+            ensureTimelineSettings();
             userSettings.timeline.syncRoutineButtonsHighlight = syncRoutineHighlightInput.checked;
-            await saveUserSettings();
+            await saveTimelineSettings();
+            if (userSettings.timeline.enabled) updateTimelineBar(true);
         };
-        content.appendChild(row(__tt("timer.useRoutineButtonColorsOnTheTimeline"), syncRoutineHighlightInput));
+        style.appendChild(row(__tt("timer.useRoutineButtonColorsOnTheTimeline"), syncRoutineHighlightInput));
 
         const startInput = document.createElement('input');
         startInput.type = 'text';
@@ -10459,12 +10288,11 @@
         rangeWrap.appendChild(startInput);
         rangeWrap.appendChild(dash);
         rangeWrap.appendChild(endInput);
-        content.appendChild(rowStack(__tt("timer.showStartAndEndTimes"), rangeWrap));
+        startInput.setAttribute('aria-label', __tt('center.timeStart'));
+        endInput.setAttribute('aria-label', __tt('center.timeEnd'));
+        basic.appendChild(row(__tt("timer.showStartAndEndTimes"), rangeWrap));
 
-        const hideEnabledInput = document.createElement('input');
-        hideEnabledInput.type = 'checkbox';
-        hideEnabledInput.checked = !!userSettings.timeline.hiddenTimeRange?.enabled;
-        hideEnabledInput.style.cssText = `cursor: pointer; transform: scale(1.15);`;
+        const hideEnabledInput = settingsSwitch(userSettings.timeline.hiddenTimeRange?.enabled);
 
         const hideStartInput = document.createElement('input');
         hideStartInput.type = 'text';
@@ -10495,16 +10323,13 @@
         hideDash.style.cssText = `opacity: 0.7;`;
         const hideHint = document.createElement('div');
         hideHint.textContent = __tt("timer.applyAllDay");
-        hideWrap.appendChild(hideEnabledInput);
-        hideWrap.appendChild(hideStartInput);
-        hideWrap.appendChild(hideDash);
-        hideWrap.appendChild(hideEndInput);
-        const hideStack = document.createElement('div');
-        hideStack.style.cssText = `display: flex; flex-direction: column; gap: 6px;`;
-        hideHint.style.cssText = `opacity: 0.65; font-size: 12px;`;
-        hideStack.appendChild(hideWrap);
-        hideStack.appendChild(hideHint);
-        content.appendChild(rowStack(__tt("timer.hidetimeRange"), hideStack));
+        hideStartInput.setAttribute('aria-label', __tt('center.hideStart'));
+        hideEndInput.setAttribute('aria-label', __tt('center.hideEnd'));
+        hideWrap.append(hideStartInput, hideDash, hideEndInput);
+        const hideToggle = row(__tt('timer.hidetimeRange'), hideEnabledInput);
+        hideToggle.firstChild.appendChild(hideHint);
+        hideHint.className = 'tcs-note';
+        basic.append(hideToggle, row(__tt('center.hideRange'), hideWrap));
 
         const scaleSelect = document.createElement('select');
         scaleSelect.style.cssText = `width: 120px; padding: 6px 8px; border: 1px solid var(--b3-theme-surface-light); border-radius: 4px; background: var(--b3-theme-surface); color: var(--b3-theme-on-surface);`;
@@ -10520,10 +10345,9 @@
             scaleSelect.style.opacity = '0.7';
             scaleSelect.style.cursor = 'not-allowed';
         }
-        content.appendChild(row(__tt("timer.tickInterval"), scaleSelect));
+        basic.appendChild(row(__tt("timer.tickInterval"), scaleSelect));
 
-        const opacityWrap = document.createElement('div');
-        opacityWrap.style.cssText = `display: flex; gap: 8px; align-items: center;`;
+        const opacityWrap = settingsElement('div', 'pair');
         const collapsedOpacity = document.createElement('input');
         collapsedOpacity.type = 'number';
         collapsedOpacity.min = '0.1';
@@ -10548,10 +10372,12 @@
         opacityWrap.appendChild(collapsedOpacity);
         opacityWrap.appendChild(opLabel2);
         opacityWrap.appendChild(expandedOpacity);
-        content.appendChild(row(__tt("timer.opacity"), opacityWrap));
+        layout.appendChild(settingsElement('h3', 'heading', __tt('center.dim')));
+        collapsedOpacity.setAttribute('aria-label', opLabel1.textContent + ' ' + __tt('timer.opacity'));
+        expandedOpacity.setAttribute('aria-label', opLabel2.textContent + ' ' + __tt('timer.opacity'));
+        layout.appendChild(row(__tt("timer.opacity"), opacityWrap));
 
-        const heightWrap = document.createElement('div');
-        heightWrap.style.cssText = `display: flex; gap: 8px; align-items: center;`;
+        const heightWrap = settingsElement('div', 'pair');
         const collapsedHeight = document.createElement('input');
         collapsedHeight.type = 'number';
         collapsedHeight.min = '3';
@@ -10561,7 +10387,7 @@
         collapsedHeight.style.cssText = `width: 56px; padding: 6px 8px; border: 1px solid var(--b3-theme-surface-light); border-radius: 4px; background: var(--b3-theme-surface); color: var(--b3-theme-on-surface);`;
         const expandedHeight = document.createElement('input');
         expandedHeight.type = 'number';
-        expandedHeight.min = '20';
+        expandedHeight.min = '10';
         expandedHeight.max = '80';
         expandedHeight.step = '1';
         expandedHeight.value = String(userSettings.timeline.expandedHeightPx);
@@ -10576,10 +10402,12 @@
         heightWrap.appendChild(collapsedHeight);
         heightWrap.appendChild(htLabel2);
         heightWrap.appendChild(expandedHeight);
-        content.appendChild(row(__tt("timer.height"), heightWrap));
+        collapsedHeight.setAttribute('aria-label', htLabel1.textContent);
+        expandedHeight.setAttribute('aria-label', htLabel2.textContent);
+        layout.appendChild(row(__tt("timer.height"), heightWrap));
 
         const expandTriggerEditor = createTimelineExpandTriggerRegionEditor(userSettings.timeline);
-        content.appendChild(rowStack(__tt("timer.desktopExpansionTriggerArea"), expandTriggerEditor.element));
+        layout.appendChild(stackedRow(__tt("timer.desktopExpansionTriggerArea"), expandTriggerEditor.element));
 
         const highlightWrap = document.createElement('div');
         highlightWrap.style.cssText = `display: flex; flex-direction: column; gap: 8px;`;
@@ -10595,6 +10423,7 @@
                 const input = document.createElement('input');
                 input.type = 'color';
                 input.value = colorValue;
+                input.setAttribute('aria-label', labelText);
                 input.style.cssText = `width: 44px; height: 28px; padding: 0; border: none; background: transparent; cursor: pointer;`;
                 r.appendChild(label);
                 r.appendChild(input);
@@ -10613,110 +10442,437 @@
         highlightWrap.appendChild(tomatoHighlight.rowEl);
         highlightWrap.appendChild(stopwatchHighlight.rowEl);
         highlightWrap.appendChild(breakHighlight.rowEl);
-        content.appendChild(rowStack(__tt("timer.recordHighlightColors"), highlightWrap));
+        style.appendChild(stackedRow(__tt("timer.recordHighlightColors"), highlightWrap));
 
         const applyHighlightColorChange = async () => {
-            ensureTimelineDefaults();
+            ensureTimelineSettings();
+            refreshPreview();
             userSettings.timeline.highlightColors = {
                 tomato: tomatoHighlight.getValue(),
                 stopwatch: stopwatchHighlight.getValue(),
                 break: breakHighlight.getValue()
             };
-            await saveUserSettings();
-            if (userSettings.timeline.enabled) updateTimelineBar();
+            await saveTimelineSettings();
+            if (userSettings.timeline.enabled) updateTimelineBar(true);
         };
         if (tomatoHighlight.inputEl) tomatoHighlight.inputEl.onchange = applyHighlightColorChange;
         if (stopwatchHighlight.inputEl) stopwatchHighlight.inputEl.onchange = applyHighlightColorChange;
         if (breakHighlight.inputEl) breakHighlight.inputEl.onchange = applyHighlightColorChange;
 
-        const saveBtn = document.createElement('button');
-        saveBtn.textContent = __tt("timer.saveConfiguration");
-        saveBtn.style.cssText = `
-            width: 100%; padding: 10px 8px; background: var(--b3-theme-primary); color: #fff;
-            border: none; border-radius: 4px; cursor: pointer; margin-top: 4px;
-        `;
-        saveBtn.onclick = async () => {
-            ensureTimelineDefaults();
-            const startMin = parseTimeToMinutes(startInput.value);
-            const endMin = parseTimeToMinutes(endInput.value);
-            if (startMin == null || endMin == null) {
-                alert(__tt("timer.enterAValidTimeAsHhMmSuchAs"));
+        layout.appendChild(settingsElement('h3', 'heading', __tt('center.axis')));
+        renderTimelineAxisSettings(layout, style, saveTimelineSettings);
+        const select = createSettingsSubnav(panel, __tt('center.timeline'), sections, id => {
+            preview.hidden = id === 'lumina';
+            if (id === 'lumina') refreshLuminaTargetStatus();
+        });
+
+        // The preview is static: no history reads or extra animation loop.
+        const previewHeading = settingsElement('div', 'preview-heading', __tt('center.sample'));
+        const state = settingsElement('span');
+        previewHeading.appendChild(state);
+        const axis = settingsElement('div', 'axis');
+        const bar = settingsElement('div', 'bar');
+        const times = settingsElement('div', 'times');
+        const legend = settingsElement('div', 'legend');
+        axis.append(bar, times);
+        preview.append(previewHeading, axis, legend);
+        const highlights = [tomatoHighlight, breakHighlight, stopwatchHighlight];
+        const series = [__tt('timer.pomodoro4'), __tt('timer.rest'), __tt('timer.stopwatch')];
+        for (const label of series) {
+            bar.appendChild(settingsElement('span'));
+            legend.appendChild(settingsElement('span', null, label));
+        }
+        const refreshPreview = () => {
+            state.textContent = enabledInput.checked ? __tt('center.on') : __tt('center.off');
+            bar.style.opacity = enabledInput.checked ? '1' : '0.65';
+            highlights.forEach((control, index) => {
+                const color = control.getValue();
+                bar.children[index].style.backgroundColor = color;
+                legend.children[index].style.setProperty('--dot', color);
+            });
+            const start = parseClockToMinutes(startInput.value);
+            const end = parseClockToMinutes(endInput.value);
+            times.replaceChildren();
+            bar.hidden = start == null || end == null || start >= end;
+            if (bar.hidden) {
+                times.textContent = __tt('center.invalid');
                 return;
+            }
+            const duration = end - start;
+            const position = minute => (minute - start) * 100 / duration + '%';
+            const scale = Number(scaleSelect.value) || 60;
+            // Keep clock-aligned ticks, thinning only the labels when space is tight.
+            const gap = 54 * duration / Math.max(1, axis.clientWidth);
+            const stride = [30, 60, 120, 180, 240, 360, 480, 720].find(step => step >= scale && step >= gap);
+            const addTick = minute => {
+                const edge = minute === start || minute === end;
+                const tick = settingsElement('span', 'tick');
+                tick.style.left = position(minute);
+                if (edge || minute % scale === 0) tick.classList.add('tcs-major');
+                if (edge || (stride && minute % stride === 0 && minute - start >= gap && end - minute >= gap)) {
+                    tick.textContent = String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0');
+                }
+                times.appendChild(tick);
+            }
+            addTick(start);
+            for (let m = (Math.floor(start / 30) + 1) * 30; m < end; m += 30) addTick(m);
+            addTick(end);
+
+            // Snap sample periods to the same half-hour grid where the range allows it.
+            const sample = fraction => {
+                const minute = start + duration * fraction;
+                return duration >= 240 ? Math.round(minute / 30) * 30 : minute;
+            };
+            [[1, 3], [3, 4], [5, 7]].forEach(([from, to], index) => {
+                const segment = bar.children[index];
+                segment.style.left = position(sample(from / 8));
+                segment.style.right = (end - sample(to / 8)) * 100 / duration + '%';
+            });
+        };
+        const draftFields = [startInput, endInput, hideEnabledInput, hideStartInput, hideEndInput,
+            scaleSelect, collapsedOpacity, expandedOpacity, collapsedHeight, expandedHeight];
+        const readDraft = () => JSON.stringify([
+            ...draftFields.map(field => field.type === 'checkbox' ? field.checked : field.value),
+            expandTriggerEditor.getValue()
+        ]);
+        let baseline = readDraft();
+        const isDirty = () => baseline !== readDraft();
+        const changed = event => {
+            if (draftFields.includes(event.target) || expandTriggerEditor.element.contains(event.target)) onDraftChange();
+            if ([enabledInput, startInput, endInput, scaleSelect].includes(event.target) || event.target.type === 'color') refreshPreview();
+        };
+        panel.addEventListener('input', changed);
+        panel.addEventListener('change', changed);
+        const previewSize = new ResizeObserver(refreshPreview);
+        previewSize.observe(axis);
+        refreshPreview();
+
+        const invalid = (field, message) => {
+            if (panel.hidden) panel.closest('#tomato-settings-dialog').openCategory('timeline');
+            select('basic');
+            field.focus();
+            alert(message);
+        };
+        saveBtn.onclick = async () => {
+            const startMin = parseClockToMinutes(startInput.value);
+            const endMin = parseClockToMinutes(endInput.value);
+            if (startMin == null || endMin == null) {
+                return invalid(startMin == null ? startInput : endInput, __tt("timer.enterAValidTimeAsHhMmSuchAs"));
             }
             if (startMin >= endMin) {
-                alert(__tt("timer.theStartTimeMustBeEarlierThanTheEnd"));
-                return;
+                return invalid(endInput, __tt("timer.theStartTimeMustBeEarlierThanTheEnd"));
             }
 
-            userSettings.timeline.startTime = String(startInput.value || '').trim();
-            userSettings.timeline.endTime = String(endInput.value || '').trim();
             const hideEnabled = !!hideEnabledInput.checked;
             if (hideEnabled) {
-                const hs = parseTimeToMinutes(hideStartInput.value);
-                const he = parseTimeToMinutes(hideEndInput.value);
+                const hs = parseClockToMinutes(hideStartInput.value);
+                const he = parseClockToMinutes(hideEndInput.value);
                 if (hs == null || he == null) {
-                    alert(__tt("timer.enterHiddenTimesAsHhMmSuchAsEnd"));
-                    return;
+                    return invalid(hs == null ? hideStartInput : hideEndInput, __tt("timer.enterHiddenTimesAsHhMmSuchAsEnd"));
                 }
                 if (hs >= he) {
-                    alert(__tt("timer.hiddenPeriodTheStartTimeMustBeEarlierThan"));
-                    return;
+                    return invalid(hideEndInput, __tt("timer.hiddenPeriodTheStartTimeMustBeEarlierThan"));
                 }
                 if (he - hs >= 1440) {
-                    alert(__tt("timer.aHiddenPeriodCannotCoverTheEntireDay"));
-                    return;
+                    return invalid(hideEndInput, __tt("timer.aHiddenPeriodCannotCoverTheEntireDay"));
                 }
             }
-            userSettings.timeline.hiddenTimeRange = {
-                enabled: hideEnabled,
-                start: String(hideStartInput.value || '').trim() || '00:00',
-                end: String(hideEndInput.value || '').trim() || '06:00'
-            };
-            const nextScale = parseInt(scaleSelect.value, 10) || 60;
-            userSettings.timeline.scaleMinutes = nextScale === 15 ? 30 : nextScale;
-            userSettings.timeline.enableBreathing = breathingInput.checked;
-            userSettings.timeline.collapsedOpacity = Math.max(0.1, Math.min(1, parseFloat(collapsedOpacity.value) || 0.7));
-            userSettings.timeline.expandedOpacity = Math.max(0.1, Math.min(1, parseFloat(expandedOpacity.value) || 1));
-            userSettings.timeline.collapsedHeightPx = Math.max(3, Math.min(20, parseInt(collapsedHeight.value, 10) || 7));
-            userSettings.timeline.expandedHeightPx = Math.max(10, Math.min(80, parseInt(expandedHeight.value, 10) || 27));
+            ensureTimelineSettings();
             const expandTriggerRegion = expandTriggerEditor.getValue();
-            userSettings.timeline.expandTriggerStartPercent = expandTriggerRegion.startPercent;
-            userSettings.timeline.expandTriggerWidthPercent = expandTriggerRegion.widthPercent;
-            normalizeTimelineExpandTriggerSettings(userSettings.timeline);
-            userSettings.timeline.highlightColors = {
-                tomato: tomatoHighlight.getValue(),
-                stopwatch: stopwatchHighlight.getValue(),
-                break: breakHighlight.getValue()
+            const changes = {
+                startTime: startInput.value.trim(),
+                endTime: endInput.value.trim(),
+                hiddenTimeRange: {
+                    enabled: hideEnabled,
+                    start: String(hideStartInput.value || '').trim() || '00:00',
+                    end: String(hideEndInput.value || '').trim() || '06:00'
+                },
+                collapsedOpacity: Math.max(0.1, Math.min(1, parseFloat(collapsedOpacity.value) || 0.7)),
+                expandedOpacity: Math.max(0.1, Math.min(1, parseFloat(expandedOpacity.value) || 1)),
+                collapsedHeightPx: Math.max(3, Math.min(20, parseInt(collapsedHeight.value, 10) || 7)),
+                expandedHeightPx: Math.max(10, Math.min(80, parseInt(expandedHeight.value, 10) || 27)),
+                expandTriggerStartPercent: expandTriggerRegion.startPercent,
+                expandTriggerWidthPercent: expandTriggerRegion.widthPercent
             };
-
-            await saveUserSettings();
-            updateProgressBar();
-
-            dialog.remove();
-            backdrop.remove();
+            // 移动端只显示 60 分钟刻度，不覆盖桌面的选择。
+            if (!isMobile) changes.scaleMinutes = Number(scaleSelect.value) === 30 ? 30 : 60;
+            normalizeTimelineExpandTriggerSettings(changes);
+            const submitting = readDraft();
+            saveBtn.disabled = true;
+            try {
+                const saved = await saveTimelineSettings(changes);
+                if (!saved || !panel.isConnected) return;
+                if (userSettings.timeline.enabled) updateTimelineBar(true);
+                else updateProgressBar();
+                baseline = submitting;
+                onDraftChange();
+                showToast(__tt('center.saved'));
+            } finally {
+                saveBtn.disabled = false;
+            }
         };
-        content.appendChild(saveBtn);
+        return { select, isDirty, dispose: () => previewSize.disconnect() };
+    }
 
-        const setActiveTimelineSettingsPage = (pageName) => {
-            const isLuminaPage = pageName === 'lumina';
-            content.style.display = isLuminaPage ? 'none' : 'flex';
-            luminaContent.style.display = isLuminaPage ? 'flex' : 'none';
-            [basicTabBtn, luminaTabBtn].forEach(btn => {
-                const active = btn.dataset.page === pageName;
-                btn.style.background = active ? 'var(--b3-theme-surface)' : 'transparent';
-                btn.style.color = active ? 'var(--b3-theme-primary)' : 'var(--b3-theme-on-background)';
-                btn.style.fontWeight = active ? '600' : '400';
-            });
-            if (isLuminaPage) refreshLuminaTargetStatus();
+    function renderTimelineAxisSettings(container, style, saveTimelineSettings) {
+        const isMobile = isMobileDevice();
+        ensureTimelineSettings();
+        const timelineIndicatorColorContainer = document.createElement('div');
+        timelineIndicatorColorContainer.style.cssText = `
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 12px; background: var(--b3-theme-surface-light);
+            border-radius: 6px; margin-bottom: 12px;
+            gap: 10px;
+        `;
+        const timelineIndicatorColorLabel = document.createElement('span');
+        timelineIndicatorColorLabel.innerHTML = `${__tt("timer.timelineIndicatorColor")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.lineAndTriangle")}</span>`;
+        timelineIndicatorColorLabel.style.cssText = 'font-size: 14px; flex: 1;';
+        const timelineIndicatorColorText = document.createElement('input');
+        timelineIndicatorColorText.type = 'text';
+        timelineIndicatorColorText.value = String(userSettings?.timeline?.indicatorColor || getTimelineIndicatorColor(null, null) || '#FF1744');
+        timelineIndicatorColorText.style.cssText = 'width: 110px; padding: 6px 8px; border: 1px solid var(--b3-theme-surface); border-radius: 6px; font-size: 12px; font-family: monospace;';
+        let timelineIndicatorPicker = null;
+        let timelineIndicatorColorInput = null;
+        if (isMobile) {
+            timelineIndicatorPicker = createMobileColorPickerButton(__tt("timer.timelineIndicatorColor2"), timelineIndicatorColorText.value, (c) => {
+                timelineIndicatorColorText.value = c;
+                commitTimelineIndicatorColor();
+            }, { defaultColor: '#FF1744', showHexText: false });
+        } else {
+            timelineIndicatorColorInput = document.createElement('input');
+            timelineIndicatorColorInput.type = 'color';
+            timelineIndicatorColorInput.value = timelineIndicatorColorText.value;
+            timelineIndicatorColorInput.style.cssText = 'width: 40px; height: 30px; cursor: pointer; border: none; padding: 0;';
+        }
+        const commitTimelineIndicatorColor = async () => {
+            clearTimeout(timelineIndicatorCommitTimer);
+            if (!style.isConnected) return;
+            const raw = String(timelineIndicatorColorText.value || '').trim();
+            const m = raw.match(/^#?([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/);
+            if (!m) return;
+            const hex = m[1].length === 3 ? m[1].split('').map(ch => `${ch}${ch}`).join('') : m[1];
+            if (userSettings.timeline.indicatorColor === `#${hex}`) return;
+            userSettings.timeline.indicatorColor = `#${hex}`;
+            await saveTimelineSettings();
+            try {
+                if (timelineNowLine) {
+                    const c = userSettings.timeline.indicatorColor;
+                    timelineNowLine.style.background = c;
+                    const arrow = timelineNowLine.querySelector('div');
+                    if (arrow) arrow.style.borderTopColor = c;
+                }
+            } catch (e) {}
+            try { updateTimelineBar(true); } catch (e) {}
         };
-        basicTabBtn.onclick = () => setActiveTimelineSettingsPage('basic');
-        luminaTabBtn.onclick = () => setActiveTimelineSettingsPage('lumina');
+        if (timelineIndicatorColorInput) {
+            timelineIndicatorColorInput.oninput = () => { timelineIndicatorColorText.value = timelineIndicatorColorInput.value; };
+        }
+        let timelineIndicatorCommitTimer = null;
+        timelineIndicatorColorText.oninput = () => {
+            const raw = String(timelineIndicatorColorText.value || '').trim();
+            if (/^#?([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/.test(raw)) {
+                const v = raw.startsWith('#') ? raw : `#${raw}`;
+                if (timelineIndicatorColorInput && /^#([0-9A-Fa-f]{6})$/.test(v)) timelineIndicatorColorInput.value = v;
+                if (timelineIndicatorPicker && /^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})$/.test(v)) timelineIndicatorPicker?.setColor?.(v);
+                if (timelineIndicatorCommitTimer) clearTimeout(timelineIndicatorCommitTimer);
+                timelineIndicatorCommitTimer = setTimeout(() => { commitTimelineIndicatorColor(); }, 300);
+            }
+        };
+        timelineIndicatorColorText.onchange = commitTimelineIndicatorColor;
+        if (timelineIndicatorColorInput) timelineIndicatorColorInput.onchange = commitTimelineIndicatorColor;
+        timelineIndicatorColorContainer.appendChild(timelineIndicatorColorLabel);
+        if (timelineIndicatorPicker) timelineIndicatorColorContainer.appendChild(timelineIndicatorPicker.element);
+        if (timelineIndicatorColorInput) timelineIndicatorColorContainer.appendChild(timelineIndicatorColorInput);
+        timelineIndicatorColorContainer.appendChild(timelineIndicatorColorText);
+        style.appendChild(timelineIndicatorColorContainer);
 
-        dialog.appendChild(content);
-        dialog.appendChild(luminaContent);
-        backdrop.appendChild(dialog);
-        document.body.appendChild(backdrop);
-        setActiveTimelineSettingsPage('basic');
+        const axisLabelPositionContainer = document.createElement('div');
+        axisLabelPositionContainer.style.cssText = `
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 12px; background: var(--b3-theme-surface-light);
+            border-radius: 6px; margin-bottom: 12px;
+            gap: 10px;
+        `;
+        const axisLabelPositionLabel = document.createElement('span');
+        axisLabelPositionLabel.innerHTML = `${__tt("timer.timelineLabelPosition")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.topCenterBottom")}</span>`;
+        axisLabelPositionLabel.style.cssText = 'font-size: 14px; flex: 1;';
+        const axisLabelPositionSelect = document.createElement('select');
+        axisLabelPositionSelect.style.cssText = `
+            width: 130px; padding: 6px 8px; border: 1px solid var(--b3-theme-surface);
+            border-radius: 6px; font-size: 12px;
+            background: var(--b3-theme-background); color: var(--b3-theme-on-background);
+        `;
+        const axisPosOptions = [
+            { value: 'top', label: __tt("timer.top") },
+            { value: 'middle', label: __tt("common.center") },
+            { value: 'bottom', label: __tt("timer.bottom") },
+        ];
+        axisPosOptions.forEach(opt => {
+            const option = document.createElement('option');
+            option.value = opt.value;
+            option.textContent = opt.label;
+            axisLabelPositionSelect.appendChild(option);
+        });
+        axisLabelPositionSelect.value = String(userSettings?.timeline?.axisLabelPosition || 'top');
+        axisLabelPositionSelect.onchange = async () => {
+            ensureTimelineSettings();
+            userSettings.timeline.axisLabelPosition = String(axisLabelPositionSelect.value || 'top');
+            await saveTimelineSettings();
+            try { updateTimelineBar(true); } catch (e) {}
+        };
+        axisLabelPositionContainer.appendChild(axisLabelPositionLabel);
+        axisLabelPositionContainer.appendChild(axisLabelPositionSelect);
+        container.appendChild(axisLabelPositionContainer);
+
+        const axisLabelHourOnlyContainer = document.createElement('div');
+        axisLabelHourOnlyContainer.style.cssText = `
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 12px; background: var(--b3-theme-surface-light);
+            border-radius: 6px; margin-bottom: 12px;
+        `;
+        const axisLabelHourOnlyLabel = document.createElement('span');
+        axisLabelHourOnlyLabel.innerHTML = `${__tt("timer.showOnlyHoursOnTimelineLabels")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.hideminutes")}</span>`;
+        axisLabelHourOnlyLabel.style.cssText = 'font-size: 14px;';
+        const axisLabelHourOnlySwitch = settingsSwitch(userSettings?.timeline?.axisLabelHourOnly === true, axisLabelHourOnlyLabel.textContent);
+        axisLabelHourOnlySwitch.onchange = async (e) => {
+            ensureTimelineSettings();
+            userSettings.timeline.axisLabelHourOnly = e.target.checked;
+            await saveTimelineSettings();
+            try { updateTimelineBar(true); } catch (e) {}
+        };
+        axisLabelHourOnlyContainer.appendChild(axisLabelHourOnlyLabel);
+        axisLabelHourOnlyContainer.appendChild(axisLabelHourOnlySwitch);
+        container.appendChild(axisLabelHourOnlyContainer);
+
+        const createAxisFontSizeSlider = (labelText, initialValue, onCommit) => {
+            const box = document.createElement('div');
+            box.style.cssText = `
+                padding: 12px; background: var(--b3-theme-surface-light);
+                border-radius: 6px; margin-bottom: 12px;
+            `;
+            const label = document.createElement('div');
+            label.textContent = `${labelText}: ${initialValue}px`;
+            label.style.cssText = 'font-size: 14px; margin-bottom: 8px;';
+            const slider = document.createElement('input');
+            slider.type = 'range';
+            slider.min = '8';
+            slider.max = '18';
+            slider.step = '1';
+            slider.value = String(Math.round(initialValue));
+            slider.style.cssText = 'width: 100%; cursor: pointer;';
+            slider.oninput = (e) => {
+                label.textContent = `${labelText}: ${e.target.value}px`;
+            };
+            slider.onchange = async (e) => {
+                const v = Math.max(8, Math.min(18, parseInt(e.target.value, 10) || initialValue));
+                label.textContent = `${labelText}: ${v}px`;
+                await onCommit(v);
+            };
+            box.appendChild(label);
+            box.appendChild(slider);
+            return box;
+        };
+
+        const initialAxisDesktopFontSize = Math.max(8, Math.min(18, Number(userSettings?.timeline?.axisLabelFontSizeDesktopPx) || 10));
+        container.appendChild(createAxisFontSizeSlider(__tt("timer.timelineLabelFontSizeDesktop"), initialAxisDesktopFontSize, async (v) => {
+            ensureTimelineSettings();
+            userSettings.timeline.axisLabelFontSizeDesktopPx = v;
+            await saveTimelineSettings();
+            try { updateTimelineBar(true); } catch (e) {}
+        }));
+
+        const initialAxisMobileFontSize = Math.max(8, Math.min(18, Number(userSettings?.timeline?.axisLabelFontSizeMobilePx) || 8));
+        container.appendChild(createAxisFontSizeSlider(__tt("timer.timelineLabelFontSizeMobile"), initialAxisMobileFontSize, async (v) => {
+            ensureTimelineSettings();
+            userSettings.timeline.axisLabelFontSizeMobilePx = v;
+            await saveTimelineSettings();
+            try { updateTimelineBar(true); } catch (e) {}
+        }));
+
+        const createAxisColorRow = (labelHtml, getCurrentValue, onCommit, defaultColor) => {
+            const rowEl = document.createElement('div');
+            rowEl.style.cssText = `
+                display: flex; align-items: center; justify-content: space-between;
+                padding: 12px; background: var(--b3-theme-surface-light);
+                border-radius: 6px; margin-bottom: 12px;
+                gap: 10px;
+            `;
+            const labelEl = document.createElement('span');
+            labelEl.innerHTML = labelHtml;
+            labelEl.style.cssText = 'font-size: 14px; flex: 1;';
+            const textEl = document.createElement('input');
+            textEl.type = 'text';
+            textEl.value = String(getCurrentValue() || '');
+            textEl.style.cssText = 'width: 110px; padding: 6px 8px; border: 1px solid var(--b3-theme-surface); border-radius: 6px; font-size: 12px; font-family: monospace;';
+            let pickerEl = null;
+            let colorEl = null;
+            const syncToColorInput = () => {
+                const raw = String(textEl.value || '').trim();
+                const m = raw.match(/^#?([0-9A-Fa-f]{6})$/);
+                if (!m) return;
+                const v = `#${m[1]}`;
+                if (colorEl) colorEl.value = v;
+                if (pickerEl) pickerEl?.setColor?.(v);
+            };
+            if (isMobile) {
+                const initRaw = String(textEl.value || '').trim();
+                const initHex = initRaw.match(/^#?([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/) ? (initRaw.startsWith('#') ? initRaw : `#${initRaw}`) : defaultColor;
+                pickerEl = createMobileColorPickerButton(labelEl.textContent || __tt("timer.color"), initHex, (c) => {
+                    textEl.value = c;
+                    onCommit();
+                }, { defaultColor, showHexText: false });
+            } else {
+                colorEl = document.createElement('input');
+                colorEl.type = 'color';
+                colorEl.value = defaultColor;
+                syncToColorInput();
+                colorEl.style.cssText = 'width: 40px; height: 30px; cursor: pointer; border: none; padding: 0;';
+                colorEl.oninput = () => { textEl.value = colorEl.value; };
+                colorEl.onchange = () => { try { onCommit(); } catch (e) {} };
+            }
+            let commitTimer = null;
+            textEl.oninput = () => {
+                syncToColorInput();
+                if (commitTimer) clearTimeout(commitTimer);
+                commitTimer = setTimeout(() => { if (rowEl.isConnected) onCommit(); }, 350);
+            };
+            textEl.onchange = () => { clearTimeout(commitTimer); onCommit(); };
+            rowEl.appendChild(labelEl);
+            if (pickerEl) rowEl.appendChild(pickerEl.element);
+            if (colorEl) rowEl.appendChild(colorEl);
+            rowEl.appendChild(textEl);
+            return { rowEl, textEl };
+        };
+
+        const axisTickRow = createAxisColorRow(
+            `${__tt("timer.timelineTickColor")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.tickMarks")}</span>`,
+            () => (userSettings?.timeline?.axisTickColor || 'rgba(0,0,0,0.3)'),
+            async () => {
+                ensureTimelineSettings();
+                const raw = String(axisTickRow.textEl?.value || '').trim();
+                if (!raw || raw === userSettings.timeline.axisTickColor) return;
+                userSettings.timeline.axisTickColor = raw;
+                await saveTimelineSettings();
+                try { updateTimelineBar(true); } catch (e) {}
+            },
+            '#000000'
+        );
+        container.appendChild(axisTickRow.rowEl);
+
+        const axisLabelRow = createAxisColorRow(
+            `${__tt("timer.timelineLabelColor")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.numbers")}</span>`,
+            () => (userSettings?.timeline?.axisLabelColor || 'rgba(0,0,0,0.6)'),
+            async () => {
+                ensureTimelineSettings();
+                const raw = String(axisLabelRow.textEl?.value || '').trim();
+                if (!raw || raw === userSettings.timeline.axisLabelColor) return;
+                userSettings.timeline.axisLabelColor = raw;
+                await saveTimelineSettings();
+                try { updateTimelineBar(true); } catch (e) {}
+            },
+            '#000000'
+        );
+        container.appendChild(axisLabelRow.rowEl);
     }
 
     function showTomatoLuminaRecordDialog() {
@@ -12203,16 +12359,19 @@
         if (!userSettings.timeline) userSettings.timeline = {};
         if (typeof userSettings.timeline.enabled !== 'boolean') userSettings.timeline.enabled = false;
         if (typeof userSettings.timeline.enableBreathing !== 'boolean') userSettings.timeline.enableBreathing = true;
+        if (typeof userSettings.timeline.enableShimmerFlow !== 'boolean') userSettings.timeline.enableShimmerFlow = true;
+        userSettings.timeline.shimmerDuration = Math.max(5, Math.min(20, Number(userSettings.timeline.shimmerDuration) || 8));
+        userSettings.timeline.shimmerWidth = Math.max(1, Math.min(50, Number(userSettings.timeline.shimmerWidth) || 5));
+        if (!userSettings.timeline.shimmerColor) userSettings.timeline.shimmerColor = '#ffffff';
         if (typeof userSettings.timeline.enableHighlightGlassEffect !== 'boolean') userSettings.timeline.enableHighlightGlassEffect = true;
         if (typeof userSettings.timeline.enableHighlightRoundedCorners !== 'boolean') userSettings.timeline.enableHighlightRoundedCorners = true;
-        if (typeof userSettings.timeline.glassIntensity !== 'number' || !Number.isFinite(userSettings.timeline.glassIntensity)) userSettings.timeline.glassIntensity = 0.7;
-        userSettings.timeline.glassIntensity = Math.max(0, Math.min(1, Number(userSettings.timeline.glassIntensity) || 0.7));
+        const intensity = userSettings.timeline.glassIntensity;
+        userSettings.timeline.glassIntensity = Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0.7;
         if (typeof userSettings.timeline.syncRoutineButtonsHighlight !== 'boolean') userSettings.timeline.syncRoutineButtonsHighlight = true;
         if (!userSettings.timeline.startTime) userSettings.timeline.startTime = '08:00';
         if (!userSettings.timeline.endTime) userSettings.timeline.endTime = '24:00';
         if (!userSettings.timeline.scaleMinutes) userSettings.timeline.scaleMinutes = 60;
         if (Number(userSettings.timeline.scaleMinutes) === 15) userSettings.timeline.scaleMinutes = 30;
-        if (isMobileDevice() && Number(userSettings.timeline.scaleMinutes) !== 60) userSettings.timeline.scaleMinutes = 60;
         if (!userSettings.timeline.hiddenTimeRange || typeof userSettings.timeline.hiddenTimeRange !== 'object') {
             userSettings.timeline.hiddenTimeRange = { enabled: false, start: '00:00', end: '06:00' };
         } else {
@@ -12258,7 +12417,6 @@
     }
 
     function getTimelineHighlightPalette() {
-        ensureTimelineSettings();
         const highlight = userSettings.timeline?.highlightColors || {};
         const tomatoColor = highlight.tomato || '#F44336';
         const stopwatchColor = highlight.stopwatch || '#00C853';
@@ -12273,7 +12431,6 @@
     }
 
     function getTimelineRangeState() {
-        ensureTimelineSettings();
         const rangeStartMin = parseClockToMinutes(userSettings.timeline.startTime);
         const rangeEndMin = parseClockToMinutes(userSettings.timeline.endTime);
         const hasCustomRange = rangeStartMin != null && rangeEndMin != null && rangeStartMin < rangeEndMin;
@@ -12284,7 +12441,6 @@
     }
 
     function getTimelineHiddenTimeRangeState() {
-        ensureTimelineSettings();
         const cfg = userSettings.timeline.hiddenTimeRange || {};
         const enabled = !!cfg.enabled;
         const startMin = parseClockToMinutes(cfg.start);
@@ -12329,7 +12485,6 @@
     }
 
     function getTimelineCustomColorConfig() {
-        ensureTimelineSettings();
         const baseColor = userSettings.timeline.color || '#AECBFA';
         const custom = userSettings.timeline.customColors;
         if (custom && custom.start && custom.end && custom.glow) {
@@ -16050,13 +16205,11 @@
 
     function drawTimelineAxis(axisEl = timelineAxis, rangeStartMin = null, rangeEndMin = null) {
         if (!axisEl) return;
-        ensureTimelineSettings();
 
         axisEl.innerHTML = '';
 
         const startMin = (rangeStartMin != null) ? rangeStartMin : parseClockToMinutes(userSettings.timeline.startTime);
         const endMin = (rangeEndMin != null) ? rangeEndMin : parseClockToMinutes(userSettings.timeline.endTime);
-        const scale = Math.max(1, parseInt(userSettings.timeline.scaleMinutes, 10) || 60);
         const tickColor = userSettings.timeline.axisTickColor || 'rgba(0,0,0,0.3)';
         const labelColor = userSettings.timeline.axisLabelColor || 'rgba(0,0,0,0.6)';
         const labelPosition = userSettings.timeline.axisLabelPosition || 'top';
@@ -16068,6 +16221,7 @@
         const useHiddenCompression = !!(timelineDisplayMap?.enabled && timelineDisplayMap?.hidden && startMin === 0 && endMin === 1440);
         const totalMinutes = useHiddenCompression ? (timelineDisplayMap.totalMinutes || (endMin - startMin)) : (endMin - startMin);
         const isMobile = isMobileDevice();
+        const scale = isMobile ? 60 : Math.max(1, parseInt(userSettings.timeline.scaleMinutes, 10) || 60);
         const labelFontSizePx = Math.max(8, Math.min(18, Number(isMobile ? userSettings.timeline.axisLabelFontSizeMobilePx : userSettings.timeline.axisLabelFontSizeDesktopPx) || (isMobile ? 8 : 12)));
         const formatAxisLabel = (minuteOfDay) => {
             const minutes = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
@@ -16384,6 +16538,7 @@
     }
 
     function hideTimelineBar() {
+        lastTimelineUpdateSecond = null;
         hideTimelineTooltip();
         if (timelineVisual) {
             timelineVisual.classList.remove('breathing', 'shimmering');
@@ -16412,18 +16567,18 @@
     }
 
     function updateTimelineBar(force = false) {
-        ensureTimelineSettings();
         if (shouldHideMobileBottomEffects()) {
             hideTimelineBar();
             return;
         }
-        if (!userSettings.timeline?.enabled) {
+        if (userSettings.timeline?.enabled !== true) {
             hideTimelineBar();
             return;
         }
         const nowTs = Date.now();
         const nowSecond = Math.floor(nowTs / 1000);
         if (!force && lastTimelineUpdateSecond === nowSecond) return;
+        ensureTimelineSettings();
         lastTimelineUpdateSecond = nowSecond;
 
         // Active segments are reconciled by key in renderTimelineActiveSegments.
@@ -16438,8 +16593,10 @@
         // 在写入时间轴样式前读取页宽，指示线用位移避免动画逐帧触发布局。
         const nowLinePageWidth = timelineNowLine?.parentElement?.clientWidth || 0;
         if (timelineBar) {
-            timelineBar.dataset.expanded = isTimelineExpanded ? '1' : '0';
-            timelineBar.dataset.segRound = (userSettings.timeline?.enableHighlightRoundedCorners !== false) ? '1' : '0';
+            const expanded = isTimelineExpanded ? '1' : '0';
+            const segRound = userSettings.timeline.enableHighlightRoundedCorners !== false ? '1' : '0';
+            if (timelineBar.dataset.expanded !== expanded) timelineBar.dataset.expanded = expanded;
+            if (timelineBar.dataset.segRound !== segRound) timelineBar.dataset.segRound = segRound;
         }
 
         if (timelineBar && timelineVisual) {
@@ -16630,17 +16787,21 @@
                 timelineViewport.classList.toggle('neon-mode', isNeonMode || hasTimelineCustomColors);
             }
             if (shouldShimmer) {
-                const shimmerDuration = Math.max(5, Math.min(20, Number(userSettings.timeline.shimmerDuration) || 8));
-                const shimmerWidth = Math.max(1, Math.min(50, Number(userSettings.timeline.shimmerWidth) || 5));
-                timelineVisual.style.setProperty('--shimmer-duration', `${shimmerDuration}s`);
-                timelineVisual.style.setProperty('--shimmer-frames', String(Math.max(1, Math.round(shimmerDuration * TOMATO_ANIMATION_FPS))));
-                timelineVisual.style.setProperty('--shimmer-width', `${shimmerWidth}%`);
-                timelineVisual.style.setProperty('--shimmer-color', userSettings.timeline.shimmerColor || '#ffffff');
+                const { shimmerDuration, shimmerWidth, shimmerColor } = userSettings.timeline;
+                const shimmerKey = `${shimmerDuration}|${shimmerWidth}|${shimmerColor}`;
+                if (timelineVisual.__tomatoShimmerKey !== shimmerKey) {
+                    timelineVisual.__tomatoShimmerKey = shimmerKey;
+                    timelineVisual.style.setProperty('--shimmer-duration', `${shimmerDuration}s`);
+                    timelineVisual.style.setProperty('--shimmer-frames', String(Math.max(1, Math.round(shimmerDuration * TOMATO_ANIMATION_FPS))));
+                    timelineVisual.style.setProperty('--shimmer-width', `${shimmerWidth}%`);
+                    timelineVisual.style.setProperty('--shimmer-color', shimmerColor);
+                }
             }
         }
 
         let nowPercent = 0;
         if (shouldApplyCustomRange && !showFullDay) {
+            if (timelineNowLine) timelineNowLine.style.display = 'block';
             const duration = rangeEndMin - rangeStartMin;
             nowPercent = ((nowMinutes - rangeStartMin) / duration) * 100;
         } else {
@@ -16671,6 +16832,8 @@
         const startMin = 0;
         const totalMinutes = timelineDisplayMap.enabled ? timelineDisplayMap.totalMinutes : 1440;
         const { key: highlightKey } = getTimelineHighlightPalette();
+        const { glassIntensity, enableHighlightGlassEffect, syncRoutineButtonsHighlight } = userSettings.timeline;
+        const styleKey = `${highlightKey}-${glassIntensity}-${enableHighlightGlassEffect}-${syncRoutineButtonsHighlight}`;
 
         for (const p of timelineDayPages) {
             const dateKey = (() => {
@@ -16684,7 +16847,7 @@
             const hiddenKey = timelineDisplayMap.enabled ? `hidden-${hiddenRange.startMin}-${hiddenRange.endMin}` : 'hidden-off';
             // 🔧 修复：添加时间范围信息到 coordKey，防止缓存错误复用
             // 当自定义时间范围变化时，必须重新渲染历史记录
-            const coordKey = `full-day-${totalMinutes}-${highlightKey}-${hiddenKey}-r${rangeStartMin ?? 0}-e${rangeEndMin ?? 0}`;
+            const coordKey = `full-day-${totalMinutes}-${styleKey}-${hiddenKey}-r${rangeStartMin ?? 0}-e${rangeEndMin ?? 0}`;
             if (!cache.refreshing && (cache.renderedVersion !== cache.version || cache.renderedCoordKey !== coordKey)) {
                 renderTimelineHistorySegmentsForDate(dateKey, p.historyLayerEl, startMin, totalMinutes);
                 cache.renderedVersion = cache.version;
@@ -16896,8 +17059,8 @@
             if (!Number.isFinite(glassIntensity)) glassIntensity = 0.7;
             glassIntensity = Math.max(0, Math.min(1, glassIntensity));
             const enableGlass = userSettings.timeline?.enableHighlightGlassEffect !== false && glassIntensity > 0.01;
-            const enableRounded = isTimelineExpanded && userSettings.timeline?.enableHighlightRoundedCorners !== false;
-            const visualKey = `${color}|${opacity}|${glassIntensity}|${enableGlass ? 1 : 0}|${enableRounded ? 1 : 0}|${interactive ? 1 : 0}`;
+            // 圆角由容器的 data-expanded 和 data-seg-round 控制，展开时不必重建色块。
+            const visualKey = `${color}|${opacity}|${glassIntensity}|${enableGlass ? 1 : 0}|${interactive ? 1 : 0}`;
             const renderState = parent.__tomatoActiveRenderState || null;
             const baseActiveKey = String(segMeta?.timelineActiveKey || '');
             const timelineActiveKey = renderState && baseActiveKey ? `${baseActiveKey}:${partIndex}` : '';
@@ -16913,7 +17076,7 @@
                 seg.className = 'timeline-segment';
             }
             if (timelineActiveKey) {
-                seg.dataset.timelineActiveKey = timelineActiveKey;
+                if (isNew) seg.dataset.timelineActiveKey = timelineActiveKey;
                 renderState.used.add(timelineActiveKey);
             }
 
@@ -16950,8 +17113,6 @@
             if (seg.style.left !== leftValue) seg.style.left = leftValue;
             if (seg.style.width !== widthValue) seg.style.width = widthValue;
             if (isNew) {
-                seg.style.borderRadius = enableRounded ? '3px' : '0px';
-                seg.style.overflow = enableRounded ? 'hidden' : '';
                 seg.style.pointerEvents = interactive ? 'auto' : 'none';
                 seg.style.transition = 'filter 0.12s ease, box-shadow 0.12s ease, transform 0.12s ease';
                 seg.dataset.timelineVisualKey = visualKey;
@@ -21487,11 +21648,11 @@ function calculateWeeklyStats(dailyStatsArray) {
     
     dailyStatsArray.forEach((day, index) => {
         const dateStr = day.date;
-        const date = new Date(dateStr);
+        const date = new Date(dateStr + 'T12:00:00');
         const weekStart = getWeekStartDate(date);
-        const weekStartStr = weekStart.toISOString().split('T')[0];
+        const weekStartStr = formatDateKey(weekStart);
         const weekEnd = getWeekEndDate(date);
-        const weekEndStr = weekEnd.toISOString().split('T')[0];
+        const weekEndStr = formatDateKey(weekEnd);
         
         Logger.info(`  处理第${index + 1}天: ${dateStr} -> 周:${weekStartStr}~${weekEndStr}`);
         
@@ -21565,6 +21726,18 @@ function calculateWeeklyStats(dailyStatsArray) {
         });
         
         return Object.values(monthlyStats).sort((a, b) => b.monthStart.localeCompare(a.monthStart));
+    }
+
+    function historyGoalDays(stat, today) {
+        if (stat.weekStart) {
+            return stat.weekStart === formatDateKey(getWeekStartDate(today)) ? (today.getDay() || 7) : 7;
+        }
+        if (stat.monthStart) {
+            if (stat.monthStart === formatDateKey(getMonthStartDate(today))) return today.getDate();
+            const [year, month] = stat.monthStart.split('-').map(Number);
+            return new Date(year, month, 0).getDate();
+        }
+        return 1;
     }
 
     function calculateDailyStats(records) {
@@ -21707,372 +21880,93 @@ function calculateWeeklyStats(dailyStatsArray) {
         });
     }
 
-    function createFocusTimeChart(dailyStatsArray) {
-        if (!dailyStatsArray || dailyStatsArray.length === 0) return null;
-        
-        const isMobile = isMobileDevice();
-        const recentStats = dailyStatsArray.slice(0, 30).reverse();
-        const enableHScroll = isMobile && recentStats.length > 15;
-        const minColumnWidth = enableHScroll ? 22 : null;
-        const scrollMinWidth = enableHScroll ? (recentStats.length * ((minColumnWidth || 0) + 8) + 10) : 0;
-        const maxFocusTime = Math.max(...recentStats.map(d => d.focusTime));
-        const dailyTarget = userSettings.dailyFocusTargetMinutes || 180;
-        const getScaleConfig = (rawMax) => {
-            const safeMax = Math.max(0, Number(rawMax) || 0);
-            if (safeMax <= 0) return { max: 0, step: 15, ticks: [0] };
-            const candidates = [15, 30, 60, 120, 180, 240];
-            let chosen = null;
-            for (const step of candidates) {
-                const max = Math.max(step, Math.ceil(safeMax / step) * step);
-                const count = Math.round(max / step);
-                if (count <= 7) {
-                    chosen = { step, max };
-                    break;
-                }
-            }
-            if (!chosen) {
-                const step = 240;
-                chosen = { step, max: Math.ceil(safeMax / step) * step };
-            }
-            const ticks = [];
-            for (let i = 0; i <= Math.round(chosen.max / chosen.step); i += 1) {
-                ticks.push(i * chosen.step);
-            }
-            return { ...chosen, ticks };
-        };
-        const scaleConfig = getScaleConfig(Math.max(maxFocusTime, dailyTarget));
-        const scaleMaxValue = scaleConfig.max;
-        const formatAxisValue = (value) => {
-            const minutes = Math.max(0, Number(value) || 0);
-            if (minutes <= 0) return '0m';
-            if (minutes >= 60) {
-                const hours = minutes / 60;
-                const text = Number.isInteger(hours) ? String(hours) : String(Math.round(hours * 100) / 100);
-                return `${text}h`;
-            }
-            return `${Math.round(minutes)}m`;
-        };
-        const container = document.createElement('div');
-        container.className = 'tdh-card tdh-chart-card';
-        container.style.cssText = `
-            margin: 20px 0;
-            padding: 20px;
-            background: var(--b3-theme-surface);
-            border-radius: 8px;
-            border: 1px solid var(--b3-theme-surface-light);
-        `;
-        
-        const title = document.createElement('div');
-        title.className = 'tdh-card-title tdh-chart-title';
-        title.textContent = stripHistoryUiEmoji(__tt("timer.focusDurationOverTheLastDays"));
-        title.style.cssText = `
-            font-weight: bold;
-            font-size: 16px;
-            margin-bottom: 16px;
-            color: var(--b3-theme-primary);
-            text-align: center;
-        `;
-        container.appendChild(title);
-        
-        const CHART_HEIGHT = isMobile ? 200 : 270;
-        const X_AXIS_HEIGHT = 40;
-        const CHART_PLOT_HEIGHT = CHART_HEIGHT - X_AXIS_HEIGHT;
-
-        const chartContainer = document.createElement('div');
-        chartContainer.className = 'tdh-chart-stage';
-        chartContainer.style.cssText = `
-            display: flex;
-            align-items: flex-end;
-            height: ${CHART_HEIGHT}px;
-            gap: 8px;
-            padding: 0 10px;
-            border-bottom: 1px solid var(--b3-theme-surface-light);
-            position: relative;
-        `;
-        
-        const yAxisOuter = document.createElement('div');
-        yAxisOuter.className = 'tdh-chart-yaxis';
-        yAxisOuter.style.cssText = `
-            display: flex;
-            flex-direction: column;
-            flex: 0 0 38px;
-            width: 38px;
-            height: 100%;
-            margin-right: 10px;
-            font-size: 11px;
-            color: var(--b3-theme-on-surface-light);
-        `;
-
-        const yAxis = document.createElement('div');
-        yAxis.style.cssText = `
-            position: relative;
-            height: ${CHART_PLOT_HEIGHT}px;
-        `;
-        
-        if (scaleMaxValue > 0) {
-            scaleConfig.ticks.forEach((value) => {
-                const label = document.createElement('div');
-                const isTargetTick = dailyTarget > 0 && Math.abs(value - dailyTarget) < 0.5;
-                label.className = 'tdh-chart-ytick' + (isTargetTick ? ' is-target' : '');
-                label.textContent = formatAxisValue(value);
-                label.style.cssText = `
-                    position: absolute;
-                    right: 0;
-                    top: ${(1 - value / scaleMaxValue) * CHART_PLOT_HEIGHT}px;
-                    transform: translateY(-50%);
-                    text-align: right;
-                    pointer-events: none;
-                `;
-                yAxis.appendChild(label);
-            });
-            const targetHasTick = scaleConfig.ticks.some(value => Math.abs(value - dailyTarget) < 0.5);
-            if (dailyTarget > 0 && !targetHasTick && dailyTarget <= scaleMaxValue) {
-                const targetLabel = document.createElement('div');
-                targetLabel.className = 'tdh-chart-ytick is-target';
-                targetLabel.textContent = formatAxisValue(dailyTarget);
-                targetLabel.style.cssText = `
-                    position: absolute;
-                    right: 0;
-                    top: ${(1 - dailyTarget / scaleMaxValue) * CHART_PLOT_HEIGHT}px;
-                    transform: translateY(-50%);
-                    text-align: right;
-                    pointer-events: none;
-                `;
-                yAxis.appendChild(targetLabel);
-            }
+    function historyMetrics(items) {
+        const grid = historyElement('div', 'metrics');
+        for (const [icon, label, value, hint] of items) {
+            const item = historyElement('div');
+            const heading = historyElement('div');
+            heading.innerHTML = HISTORY_ICONS[icon] || getTimerUiIconSvg(icon);
+            heading.append(label);
+            item.append(heading, historyElement('strong', '', value), historyElement('small', '', hint));
+            grid.append(item);
         }
-        const yAxisSpacer = document.createElement('div');
-        yAxisSpacer.style.cssText = `height: ${X_AXIS_HEIGHT}px;`;
-        yAxisOuter.appendChild(yAxis);
-        yAxisOuter.appendChild(yAxisSpacer);
-        chartContainer.appendChild(yAxisOuter);
-
-        const plotWrap = document.createElement('div');
-        plotWrap.className = 'tdh-chart-scroll';
-        plotWrap.style.cssText = `
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            height: 100%;
-            position: relative;
-            min-width: 0;
-            ${enableHScroll ? 'overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;' : ''}
-        `;
-
-        const plotArea = document.createElement('div');
-        plotArea.className = 'tdh-chart-plot';
-        plotArea.style.cssText = `
-            height: ${CHART_PLOT_HEIGHT}px;
-            display: flex;
-            align-items: flex-end;
-            gap: 8px;
-            position: relative;
-            ${enableHScroll ? `width: max-content; min-width: ${scrollMinWidth}px; padding-right: 10px;` : ''}
-        `;
-
-        const xAxis = document.createElement('div');
-        xAxis.className = 'tdh-chart-xaxis';
-        xAxis.style.cssText = `
-            height: ${X_AXIS_HEIGHT}px;
-            display: flex;
-            align-items: flex-start;
-            gap: 8px;
-            ${enableHScroll ? `width: max-content; min-width: ${scrollMinWidth}px; padding-right: 10px;` : ''}
-        `;
-
-        // ========== 添加横向刻度线，保证目标虚线与纵轴刻度共用同一坐标 ==========
-        if (scaleMaxValue > 0) {
-            scaleConfig.ticks.filter(value => value > 0).forEach((value) => {
-                const gridLine = document.createElement('div');
-                gridLine.className = 'tdh-chart-gridline';
-                gridLine.style.cssText = `
-                    position: absolute;
-                    left: 0;
-                    right: 0;
-                    bottom: ${(value / scaleMaxValue) * 100}%;
-                    height: 1px;
-                    pointer-events: none;
-                    z-index: 0;
-                `;
-                plotArea.appendChild(gridLine);
-            });
-        }
-
-        // ========== 添加目标线（绘制在 plotArea 内，确保与柱状图基线一致） ==========
-        if (dailyTarget > 0 && scaleMaxValue > 0) {
-            const targetPercent = dailyTarget / scaleMaxValue;
-            const targetLine = document.createElement('div');
-            targetLine.className = 'tdh-chart-target';
-            targetLine.style.cssText = `
-                position: absolute;
-                left: 0;
-                right: 0;
-                bottom: ${targetPercent * 100}%;
-                height: 1px;
-                background: repeating-linear-gradient(
-                    90deg,
-                    #FF4444,
-                    #FF4444 8px,
-                    transparent 8px,
-                    transparent 16px
-                );
-                z-index: 100;
-                pointer-events: none;
-            `;
-            plotArea.appendChild(targetLine);
-        }
-
-        recentStats.forEach((day) => {
-            const barContainer = document.createElement('div');
-            barContainer.className = 'tdh-chart-column';
-            barContainer.style.cssText = `
-                ${enableHScroll ? `flex: 1 0 ${minColumnWidth}px; min-width: ${minColumnWidth}px;` : 'flex: 1;'}
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: flex-end;
-                height: 100%;
-                position: relative;
-                ${enableHScroll ? '' : 'min-width: 0;'}
-            `;
-
-            const barHeight = scaleMaxValue > 0 ? (day.focusTime / scaleMaxValue * CHART_PLOT_HEIGHT) : 0;
-            const bar = document.createElement('div');
-            bar.className = 'tdh-chart-bar';
-            bar.style.cssText = `
-                width: 20px;
-                height: ${barHeight}px;
-                background: linear-gradient(to top, var(--b3-theme-primary), #64B5F6);
-                border-radius: 3px 3px 0 0;
-                transition: height 0.3s ease;
-            `;
-
-            const tooltip = document.createElement('div');
-            tooltip.className = 'tdh-chart-tooltip';
-            tooltip.style.cssText = `
-                position: absolute;
-                bottom: 100%;
-                left: 50%;
-                transform: translateX(-50%);
-                background: rgba(0, 0, 0, 0.8);
-                color: white;
-                padding: 4px 8px;
-                border-radius: 4px;
-                font-size: 12px;
-                white-space: nowrap;
-                opacity: 0;
-                transition: opacity 0.2s;
-                pointer-events: none;
-                z-index: 101;
-            `;
-            tooltip.textContent = `${day.date}\n${formatFocusTimeForTable(day.focusTime)}`;
-
-            barContainer.appendChild(tooltip);
-            barContainer.appendChild(bar);
-
-            barContainer.onmouseenter = () => {
-                tooltip.style.opacity = '1';
-                bar.style.transform = 'scaleX(1.2)';
-            };
-            barContainer.onmouseleave = () => {
-                tooltip.style.opacity = '0';
-                bar.style.transform = 'scaleX(1)';
-            };
-
-            plotArea.appendChild(barContainer);
-
-            const dateLabel = document.createElement('div');
-            dateLabel.className = 'tdh-chart-xlabel';
-            dateLabel.textContent = new Date(day.date).getDate();
-            dateLabel.style.cssText = `
-                ${enableHScroll ? `flex: 1 0 ${minColumnWidth}px; min-width: ${minColumnWidth}px;` : 'flex: 1;'}
-                text-align: center;
-                font-size: 11px;
-                color: var(--b3-theme-on-surface-light);
-                white-space: nowrap;
-                ${enableHScroll ? '' : 'min-width: 0;'}
-            `;
-            xAxis.appendChild(dateLabel);
-        });
-
-        plotWrap.appendChild(plotArea);
-        plotWrap.appendChild(xAxis);
-        chartContainer.appendChild(plotWrap);
-        
-        container.appendChild(chartContainer);
-        if (enableHScroll) {
-            let attempts = 0;
-            const scrollToEnd = () => {
-                try {
-                    if (!plotWrap.isConnected) {
-                        attempts += 1;
-                        if (attempts < 12) requestAnimationFrame(scrollToEnd);
-                        return;
-                    }
-                    requestAnimationFrame(() => {
-                        try {
-                            const maxLeft = Math.max(0, (plotWrap.scrollWidth || 0) - (plotWrap.clientWidth || 0));
-                            plotWrap.scrollLeft = maxLeft;
-                        } catch (e) {}
-                    });
-                } catch (e) {}
-            };
-            requestAnimationFrame(scrollToEnd);
-        }
-        
-        const legend = document.createElement('div');
-        legend.style.cssText = `
-            display: flex;
-            justify-content: center;
-            gap: 20px;
-            margin-top: 10px;
-            font-size: 12px;
-            color: var(--b3-theme-on-surface);
-        `;
-        
-        const today = new Date();
-        const thirtyDaysAgo = new Date(today.getTime() - 29 * 24 * 60 * 60 * 1000);
-        const dateRange = `${thirtyDaysAgo.getFullYear()}/${(thirtyDaysAgo.getMonth() + 1)}/${thirtyDaysAgo.getDate()} - ${today.getFullYear()}/${(today.getMonth() + 1)}/${today.getDate()}`;
-        
-        const rangeLabel = document.createElement('div');
-        rangeLabel.className = 'tdh-chart-range';
-        rangeLabel.textContent = __tt("timer.datescope", { dateRange: dateRange });
-        rangeLabel.style.cssText = `font-size: 11px; color: var(--b3-theme-on-surface-light);`;
-        legend.appendChild(rangeLabel);
-        
-        container.appendChild(legend);
-        
-        return container;
+        return grid;
     }
 
-    function createHistoryInsightPanel(dailyStatsArray) {
-        if (!Array.isArray(dailyStatsArray) || dailyStatsArray.length === 0) return null;
+    function historySection(title, ...tools) {
+        const row = historyElement('div', 'section');
+        row.append(historyElement('h2', '', title), ...tools);
+        return row;
+    }
 
-        const targetMinutes = Math.max(30, Math.round(Number(userSettings?.dailyFocusTargetMinutes) || 180));
-        const statsByDate = new Map();
-        dailyStatsArray.forEach((day) => {
-            const dateKey = String(day?.date || '');
-            if (/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) statsByDate.set(dateKey, day);
-        });
-
-        const days = [];
-        const anchor = new Date();
-        anchor.setHours(12, 0, 0, 0);
-        for (let offset = 29; offset >= 0; offset -= 1) {
-            const date = new Date(anchor);
-            date.setDate(date.getDate() - offset);
-            const dateKey = formatDateKey(date);
-            const day = statsByDate.get(dateKey);
-            days.push({
-                date: dateKey,
-                focusTime: Math.max(0, Number(day?.focusTime) || 0),
-                sessions: Math.max(0, Number(day?.tomatoCount) || 0) + Math.max(0, Number(day?.stopwatchCount) || 0),
-            });
+    function createFocusTimeChart(days, target, peak) {
+        const chart = historyElement('div', 'chart');
+        const step = Math.ceil(Math.max(target, peak.focusTime) / 6 / 30) * 30;
+        const max = step * 6;
+        for (let tick = 0; tick <= 6; tick++) {
+            const grid = historyElement('span', 'gridline', (tick * step / 60) + 'h');
+            grid.style.bottom = (tick * 100 / 6) + '%';
+            chart.append(grid);
         }
+        const line = historyState.trendType === 'line';
+        const points = [];
+        const stride = Math.ceil(days.length / 6);
+        days.forEach((day, index) => {
+            const button = historyButton(day.date, () => showPage(getHistoryPageIdForDate(day.date)));
+            button.replaceChildren();
+            button.title = day.date + ' · ' + historyMinutes(day.focusTime) + ' · ' + __tt('timer.insightSessionsCount', { count: day.sessions });
+            button.setAttribute('aria-label', button.title);
+            const value = day.focusTime * 100 / max;
+            const bar = historyElement('i', line ? 'point' : 'bar');
+            if (line) {
+                bar.style.bottom = value + '%';
+                points.push(((index + 0.5) * 100 / days.length) + ',' + (100 - value));
+            } else bar.style.height = value + '%';
+            if (day.focusTime >= target) bar.classList.add('tdh-met');
+            if (day === peak && peak.focusTime) {
+                const label = historyElement('b', '', historyMinutes(day.focusTime));
+                if (index < stride / 2) label.style.transform = 'translateX(-12%)';
+                if (index >= days.length - stride / 2) label.style.transform = 'translateX(-88%)';
+                bar.append(label);
+            }
+            button.append(bar);
+            const last = index === days.length - 1;
+            if (last || (index % stride === 0 && index < days.length - stride / 2)) {
+                const today = day.date === formatDateKey(new Date());
+                button.append(historyElement('small', '', today ? __tt('common.today') : day.date.slice(5).replace('-', '/')));
+            }
+            chart.append(button);
+        });
+        if (line) {
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.setAttribute('viewBox', '0 0 100 100');
+            svg.setAttribute('preserveAspectRatio', 'none');
+            const path = document.createElementNS(svg.namespaceURI, 'polyline');
+            path.setAttribute('points', points.join(' '));
+            path.setAttribute('vector-effect', 'non-scaling-stroke');
+            svg.append(path);
+            chart.append(svg);
+        }
+        const reference = historyElement('div', 'reference');
+        reference.style.bottom = target * 100 / max + '%';
+        chart.append(reference);
+        return chart;
+    }
 
+    function renderHistoryTrend(container, stats, subtitle) {
+        const targetMinutes = historyTarget();
+        const byDate = new Map(stats.map(row => [row.date, row]));
+        const today = formatDateKey(new Date());
+        const range = historyState.trendRange;
+        const keys = range === 'recorded' ? stats.slice(0, 30).reverse().map(row => row.date)
+            : Array.from({ length: Number(range) }, (_, index) => shiftHistoryDateKey(today, index + 1 - Number(range)));
+        const days = keys.map(date => {
+            const row = byDate.get(date);
+            return { date, focusTime: row?.focusTime || 0, sessions: (row?.tomatoCount || 0) + (row?.stopwatchCount || 0) };
+        });
+        if (!days.length) return;
+        subtitle.textContent = days[0].date + ' ' + __tt('timer.to') + ' ' + days[days.length - 1].date;
         const totalFocus = days.reduce((sum, day) => sum + day.focusTime, 0);
-        if (totalFocus <= 0) return null;
-
         const totalSessions = days.reduce((sum, day) => sum + day.sessions, 0);
         const activeDays = days.filter(day => day.focusTime > 0).length;
         const activeDailyAverage = activeDays > 0 ? totalFocus / activeDays : 0;
@@ -22085,7 +21979,8 @@ function calculateWeeklyStats(dailyStatsArray) {
         let longestEnd = '';
         let currentStreak = 0;
         let currentStart = '';
-        days.forEach((day) => {
+        days.forEach((day, index) => {
+            if (index && shiftHistoryDateKey(days[index - 1].date, 1) !== day.date) currentStreak = 0;
             if (day.focusTime > 0) {
                 if (currentStreak === 0) currentStart = day.date;
                 currentStreak += 1;
@@ -22100,184 +21995,45 @@ function calculateWeeklyStats(dailyStatsArray) {
             }
         });
 
-        const locale = String(globalThis.__dockTomatoI18n?.locale || 'zh-CN').replace('_', '-');
-        const formatMonthDay = (dateKey) => {
-            const date = new Date(`${dateKey}T12:00:00`);
-            if (isNaN(date.getTime())) return dateKey;
-            return `${String(date.getMonth() + 1).padStart(2, '0')}.${String(date.getDate()).padStart(2, '0')}`;
-        };
-        const formatInsightDate = (dateKey) => {
-            const date = new Date(`${dateKey}T12:00:00`);
-            if (isNaN(date.getTime())) return dateKey;
-            let weekday = '';
-            try {
-                weekday = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(date);
-            } catch (e) {}
-            return weekday ? `${formatMonthDay(dateKey)} ${weekday}` : formatMonthDay(dateKey);
-        };
-        const formatInsightDuration = (minutes) => {
-            const rounded = Math.max(0, Math.round(Number(minutes) || 0));
-            if (rounded < 60) return __tt('timer.minutes4', { roundedMinutes: rounded });
-            const hours = Math.floor(rounded / 60);
-            const mins = rounded % 60;
-            return mins > 0
-                ? __tt('timer.hM', { hours: hours, mins: mins })
-                : __tt('timer.h2', { value1: hours });
-        };
-
-        const roundedBenchmark = Math.ceil(activeDailyAverage / 30) * 30;
-        const benchmarkMinutes = Math.max(30, Math.min(targetMinutes, roundedBenchmark || targetMinutes));
-        const benchmarkDays = days.filter(day => day.focusTime >= benchmarkMinutes).length;
-        const benchmarkReachedGoal = benchmarkMinutes >= targetMinutes;
-
-        const card = document.createElement('aside');
-        card.className = 'tdh-card tdh-insight-card';
-        // 内边距必须固定为 0。移动端通用的 .tdh-card padding 会覆盖样式表规则，
-        // 这里用内联 important 保证模块不会被撑出灰色背景边。
-        card.style.setProperty('padding', '0', 'important');
-
-        const todayStats = days[days.length - 1];
-        const todaySection = document.createElement('div');
-        todaySection.className = 'tdh-insight-section tdh-insight-section--today';
-        const todayLabel = document.createElement('div');
-        todayLabel.className = 'tdh-insight-label';
-        todayLabel.textContent = __tt('timer.todayFocusDuration');
-        const todayLine = document.createElement('div');
-        todayLine.className = 'tdh-insight-peak-line';
-        const todayValue = document.createElement('strong');
-        todayValue.className = 'tdh-insight-value';
-        todayValue.textContent = formatInsightDuration(todayStats.focusTime);
-        todayLine.appendChild(todayValue);
-        const todayMeta = document.createElement('div');
-        todayMeta.className = 'tdh-insight-meta';
-        todayMeta.textContent = [
-            todayStats.focusTime >= targetMinutes
-                ? __tt('timer.goalAchieved')
-                : __tt('timer.distanceToGoal', { value: formatInsightDuration(targetMinutes - todayStats.focusTime) }),
-            __tt('timer.insightSessionsCount', { count: todayStats.sessions }),
-        ].join(' · ');
-        todaySection.appendChild(todayLabel);
-        todaySection.appendChild(todayLine);
-        todaySection.appendChild(todayMeta);
-        card.appendChild(todaySection);
-
-        const peakSection = document.createElement('div');
-        peakSection.className = 'tdh-insight-section tdh-insight-section--peak';
-        const peakLabel = document.createElement('div');
-        peakLabel.className = 'tdh-insight-label';
-        peakLabel.textContent = __tt('timer.topFocusDay');
-        const peakLine = document.createElement('div');
-        peakLine.className = 'tdh-insight-peak-line';
-        const peakValue = document.createElement('strong');
-        peakValue.className = 'tdh-insight-value';
-        peakValue.textContent = formatInsightDuration(peakDay.focusTime);
-        const peakDate = document.createElement('span');
-        peakDate.className = 'tdh-insight-date';
-        peakDate.textContent = formatInsightDate(peakDay.date);
-        peakLine.appendChild(peakValue);
-        peakLine.appendChild(peakDate);
-        const peakMeta = document.createElement('div');
-        peakMeta.className = 'tdh-insight-meta';
-        const peakMetaParts = [
-            peakDay.focusTime >= targetMinutes
-                ? __tt('timer.goalAchieved')
-                : __tt('timer.distanceToGoal', { value: formatInsightDuration(targetMinutes - peakDay.focusTime) }),
-            __tt('timer.insightSessionsCount', { count: peakDay.sessions }),
-        ];
-        peakMeta.textContent = peakMetaParts.join(' · ');
-        const peakLink = document.createElement('button');
-        peakLink.type = 'button';
-        peakLink.className = 'tdh-insight-link';
-        peakLink.textContent = __tt('timer.viewDayRecords');
-        const peakArrow = document.createElement('span');
-        peakArrow.setAttribute('aria-hidden', 'true');
-        peakArrow.textContent = '→';
-        peakLink.appendChild(peakArrow);
-        peakLink.onclick = () => {
-            const pageId = getHistoryPageIdForDate(peakDay.date);
-            if (pageId) showPage(pageId);
-        };
-        peakSection.appendChild(peakLabel);
-        peakSection.appendChild(peakLine);
-        peakSection.appendChild(peakMeta);
-        peakSection.appendChild(peakLink);
-        card.appendChild(peakSection);
-
-        const makeSection = (labelText, valueText, metaText) => {
-            const section = document.createElement('div');
-            section.className = 'tdh-insight-section';
-            const label = document.createElement('div');
-            label.className = 'tdh-insight-label';
-            label.textContent = labelText;
-            const row = document.createElement('div');
-            row.className = 'tdh-insight-row';
-            const value = document.createElement('strong');
-            value.className = 'tdh-insight-value';
-            value.textContent = valueText;
-            row.appendChild(value);
-            section.appendChild(label);
-            section.appendChild(row);
-            if (metaText) {
-                const meta = document.createElement('div');
-                meta.className = 'tdh-insight-meta';
-                meta.textContent = metaText;
-                section.appendChild(meta);
-            }
-            return section;
-        };
-
-        card.appendChild(makeSection(
-            __tt('timer.longestStreak'),
-            __tt('timer.insightStreakValue', { count: longestStreak }),
-            longestStreak > 0
-                ? `${formatMonthDay(longestStart)} ${__tt('timer.to')} ${formatMonthDay(longestEnd)}`
-                : ''
-        ));
-
-        card.appendChild(makeSection(
-            __tt('timer.averagePerSession'),
-            formatInsightDuration(averageSession),
-            __tt('timer.sessionsAndActiveAverage', {
-                count: totalSessions,
-                average: formatInsightDuration(activeDailyAverage),
-            })
-        ));
-
-        const goalSection = document.createElement('div');
-        goalSection.className = 'tdh-insight-section tdh-insight-section--goal';
-        const goalHead = document.createElement('div');
-        goalHead.className = 'tdh-insight-goal-head';
-        const goalLabel = document.createElement('div');
-        goalLabel.className = 'tdh-insight-label';
-        goalLabel.textContent = __tt('timer.goalAchievement30d');
-        const goalCount = document.createElement('span');
-        goalCount.className = 'tdh-insight-goal-count';
-        goalCount.textContent = __tt('timer.goalDaysProgress', { count: achievedDays });
-        goalHead.appendChild(goalLabel);
-        goalHead.appendChild(goalCount);
-        const progress = document.createElement('div');
-        progress.className = 'tdh-insight-progress';
-        progress.setAttribute('role', 'progressbar');
-        progress.setAttribute('aria-valuemin', '0');
-        progress.setAttribute('aria-valuemax', '30');
-        progress.setAttribute('aria-valuenow', String(achievedDays));
-        const progressFill = document.createElement('span');
-        progressFill.style.width = `${Math.min(100, Math.round((achievedDays / 30) * 100))}%`;
-        progress.appendChild(progressFill);
-        const goalHint = document.createElement('p');
-        goalHint.className = 'tdh-insight-hint';
-        goalHint.textContent = benchmarkReachedGoal
-            ? __tt('timer.goalAlignedHint', { days: achievedDays })
-            : __tt('timer.goalBenchmarkHint', {
-                days: benchmarkDays,
-                threshold: formatInsightDuration(benchmarkMinutes),
-            });
-        goalSection.appendChild(goalHead);
-        goalSection.appendChild(progress);
-        goalSection.appendChild(goalHint);
-        card.appendChild(goalSection);
-
-        return card;
+        const todayRow = byDate.get(today);
+        const todayFocus = todayRow?.focusTime || 0;
+        const todaySessions = (todayRow?.tomatoCount || 0) + (todayRow?.stopwatchCount || 0);
+        const benchmark = Math.min(targetMinutes, Math.ceil(activeDailyAverage / 30) * 30 || targetMinutes);
+        const benchmarkHint = benchmark === targetMinutes ? __tt('timer.goalAlignedHint', { days: achievedDays })
+            : __tt('timer.goalBenchmarkHint', { days: days.filter(day => day.focusTime >= benchmark).length, threshold: historyMinutes(benchmark) });
+        container.append(historyMetrics([
+            ['clock', __tt('history.total'), historyMinutes(totalFocus), __tt('history.active', { days: activeDays, average: historyMinutes(activeDailyAverage) })],
+            ['timer', __tt('history.today'), historyMinutes(todayFocus), __tt('timer.insightSessionsCount', { count: todaySessions })],
+            ['hourglass-medium', __tt('timer.averagePerSession'), historyMinutes(averageSession), __tt('timer.insightSessionsCount', { count: totalSessions })],
+            ['target', __tt('history.attained'), achievedDays + ' / ' + days.length, __tt('history.rate', { rate: Math.round(achievedDays * 100 / days.length) })],
+        ]));
+        const modes = historySegments([['bar', __tt('history.bar'), 'chart-bar'], ['line', __tt('history.line'), 'chart-line']], historyState.trendType, type => {
+            historyState.trendType = type;
+            showPage('summary');
+        });
+        const legend = historyElement('div', 'legend');
+        legend.append(historyElement('span', '', __tt('history.met')), historyElement('span', '', __tt('history.below')),
+            historyElement('span', '', __tt('history.target', { value: historyMinutes(targetMinutes) })));
+        container.append(historySection(__tt('history.trend'), legend, modes), createFocusTimeChart(days, targetMinutes, peakDay));
+        const insights = historyElement('div', 'insights');
+        if (totalFocus) {
+            const peak = historyButton(__tt('timer.topFocusDay') + '  ' + peakDay.date.slice(5) + ' · ' + historyMinutes(peakDay.focusTime), () => showPage(peakDay.date));
+            peak.title = __tt('timer.viewDayRecords') + ' · ' + __tt('timer.insightSessionsCount', { count: peakDay.sessions });
+            const streak = historyElement('span', '', __tt('timer.longestStreak') + ' ' + __tt('timer.insightStreakValue', { count: longestStreak }));
+            streak.title = longestStart + ' ' + __tt('timer.to') + ' ' + longestEnd;
+            insights.append(peak, streak);
+        }
+        insights.append(historyElement('span', '', todayFocus >= targetMinutes ? __tt('timer.goalAchieved')
+            : __tt('timer.distanceToGoal', { value: historyMinutes(targetMinutes - todayFocus) })));
+        const info = historyElement('details', 'interval');
+        info.append(historyElement('summary', '', __tt('history.periodDetails')), historyElement('p', '', benchmarkHint));
+        for (const day of days.slice().reverse()) {
+            const row = historyButton(day.date, () => showPage(day.date));
+            row.append(historyElement('span', '', historyMinutes(day.focusTime)), historyElement('small', '', __tt('timer.insightSessionsCount', { count: day.sessions })),
+                historyElement('small', '', day.focusTime >= targetMinutes ? __tt('timer.goalAchieved') : __tt('timer.distanceToGoal', { value: historyMinutes(targetMinutes - day.focusTime) })));
+            info.append(row);
+        }
+        container.append(insights, info);
     }
 
     function stripHistoryUiEmoji(text) {
@@ -22286,33 +22042,109 @@ function calculateWeeklyStats(dailyStatsArray) {
             .trim();
     }
 
-    function getHistoryPageUiLabel(pageId) {
-        const page = String(pageId || '');
-        if (page === 'summary') return stripHistoryUiEmoji(__tt('timer.focusStatistics'));
-        if (page === 'routine') return stripHistoryUiEmoji(__tt('timer.routineStatistics'));
-        if (page === 'today') return __tt('timer.today');
-        if (page === 'yesterday') return __tt('timer.yesterday');
-        if (page === 'day-before-yesterday') return __tt('timer.twoDaysAgo');
-        if (/^\d{4}-\d{2}-\d{2}$/.test(page)) return page;
-        return stripHistoryUiEmoji(__tt('timer.pomodorohistory'));
+    /* MIT License
+
+Copyright (c) 2023 Phosphor Icons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE. */
+    const HISTORY_ICONS = {
+        'chart-bar': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M224,200h-8V40a8,8,0,0,0-8-8H152a8,8,0,0,0-8,8V80H96a8,8,0,0,0-8,8v40H48a8,8,0,0,0-8,8v64H32a8,8,0,0,0,0,16H224a8,8,0,0,0,0-16ZM160,48h40V200H160ZM104,96h40V200H104ZM56,144H88v56H56Z"/></svg>',
+        'chart-pie-slice': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M100,116.43a8,8,0,0,0,4-6.93v-72A8,8,0,0,0,93.34,30,104.06,104.06,0,0,0,25.73,147a8,8,0,0,0,4.52,5.81,7.86,7.86,0,0,0,3.35.74,8,8,0,0,0,4-1.07ZM88,49.62v55.26L40.12,132.51C40,131,40,129.48,40,128A88.12,88.12,0,0,1,88,49.62ZM128,24a8,8,0,0,0-8,8v91.82L41.19,169.73a8,8,0,0,0-2.87,11A104,104,0,1,0,128,24Zm0,192a88.47,88.47,0,0,1-71.49-36.68l75.52-44a8,8,0,0,0,4-6.92V40.36A88,88,0,0,1,128,216Z"/></svg>',
+        'notebook': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M184,112a8,8,0,0,1-8,8H112a8,8,0,0,1,0-16h64A8,8,0,0,1,184,112Zm-8,24H112a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Zm48-88V208a16,16,0,0,1-16,16H48a16,16,0,0,1-16-16V48A16,16,0,0,1,48,32H208A16,16,0,0,1,224,48ZM48,208H72V48H48Zm160,0V48H88V208H208Z"/></svg>',
+        'pencil-simple': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z"/></svg>',
+        'gear-six': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm109.94-52.79a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A112.1,112.1,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.62a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21Zm-15,34.91-28.57,16.25a8,8,0,0,0-3,3c-.58,1-1.19,2.06-1.81,3.06a7.94,7.94,0,0,0-1.22,4.21l-.15,32.25a95.89,95.89,0,0,1-25.37,14.3L134,199.13a8,8,0,0,0-3.91-1h-.19c-1.21,0-2.43,0-3.64,0a8.08,8.08,0,0,0-4.1,1l-28.84,16.1A96,96,0,0,1,67.88,201l-.11-32.2a8,8,0,0,0-1.22-4.22c-.62-1-1.23-2-1.8-3.06a8.09,8.09,0,0,0-3-3.06l-28.6-16.29a90.49,90.49,0,0,1,0-28.26L61.67,97.63a8,8,0,0,0,3-3c.58-1,1.19-2.06,1.81-3.06a7.94,7.94,0,0,0,1.22-4.21l.15-32.25a95.89,95.89,0,0,1,25.37-14.3L122,56.87a8,8,0,0,0,4.1,1c1.21,0,2.43,0,3.64,0a8.08,8.08,0,0,0,4.1-1l28.84-16.1A96,96,0,0,1,188.12,55l.11,32.2a8,8,0,0,0,1.22,4.22c.62,1,1.23,2,1.8,3.06a8.09,8.09,0,0,0,3,3.06l28.6,16.29A90.49,90.49,0,0,1,222.9,142.12Z"/></svg>',
+        'sliders-horizontal': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z"/></svg>',
+        'dots-three': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M140,128a12,12,0,1,1-12-12A12,12,0,0,1,140,128Zm56-12a12,12,0,1,0,12,12A12,12,0,0,0,196,116ZM60,116a12,12,0,1,0,12,12A12,12,0,0,0,60,116Z"/></svg>',
+        'caret-left': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z"/></svg>',
+        'caret-right': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>',
+        'target': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M221.87,83.16A104.1,104.1,0,1,1,195.67,49l22.67-22.68a8,8,0,0,1,11.32,11.32l-96,96a8,8,0,0,1-11.32-11.32l27.72-27.72a40,40,0,1,0,17.87,31.09,8,8,0,1,1,16-.9,56,56,0,1,1-22.38-41.65L184.3,60.39a87.88,87.88,0,1,0,23.13,29.67,8,8,0,0,1,14.44-6.9Z"/></svg>',
+        'chart-line': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M232,208a8,8,0,0,1-8,8H32a8,8,0,0,1-8-8V48a8,8,0,0,1,16,0v94.37L90.73,98a8,8,0,0,1,10.07-.38l58.81,44.11L218.73,90a8,8,0,1,1,10.54,12l-64,56a8,8,0,0,1-10.07.38L96.39,114.29,40,163.63V200H224A8,8,0,0,1,232,208Z"/></svg>',
+        'clock': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm64-88a8,8,0,0,1-8,8H128a8,8,0,0,1-8-8V72a8,8,0,0,1,16,0v48h48A8,8,0,0,1,192,128Z"/></svg>',
+        'hourglass-medium': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M200,75.64V40a16,16,0,0,0-16-16H72A16,16,0,0,0,56,40V76a16.07,16.07,0,0,0,6.4,12.8L114.67,128,62.4,167.2A16.07,16.07,0,0,0,56,180v36a16,16,0,0,0,16,16H184a16,16,0,0,0,16-16V180.36a16.09,16.09,0,0,0-6.35-12.77L141.27,128l52.38-39.6A16.05,16.05,0,0,0,200,75.64ZM72,40H184V75.64L178.23,80H77.33L72,76Zm56,78L98.67,96h58.4Zm56,98H72V180l48-36v24a8,8,0,0,0,16,0V144.08l48,36.28Z"/></svg>',
+        'lightning': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M215.79,118.17a8,8,0,0,0-5-5.66L153.18,90.9l14.66-73.33a8,8,0,0,0-13.69-7l-112,120a8,8,0,0,0,3,13l57.63,21.61L88.16,238.43a8,8,0,0,0,13.69,7l112-120A8,8,0,0,0,215.79,118.17ZM109.37,214l10.47-52.38a8,8,0,0,0-5-9.06L62,132.71l84.62-90.66L136.16,94.43a8,8,0,0,0,5,9.06l52.8,19.8Z"/></svg>',
+        'plus': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg>',
+        'trash': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M216,48H176V40a24,24,0,0,0-24-24H104A24,24,0,0,0,80,40v8H40a8,8,0,0,0,0,16h8V208a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V64h8a8,8,0,0,0,0-16ZM96,40a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8v8H96Zm96,168H64V64H192ZM112,104v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Zm48,0v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Z"/></svg>',
+        'arrow-counter-clockwise': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M224,128a96,96,0,0,1-94.71,96H128A95.38,95.38,0,0,1,62.1,197.8a8,8,0,0,1,11-11.63A80,80,0,1,0,71.43,71.39a3.07,3.07,0,0,1-.26.25L44.59,96H72a8,8,0,0,1,0,16H24a8,8,0,0,1-8-8V56a8,8,0,0,1,16,0V85.8L60.25,60A96,96,0,0,1,224,128Z"/></svg>',
+        'check': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>',
+        'calendar-blank': '<svg aria-hidden="true" viewBox="0 0 256 256" fill="currentColor"><path d="M208,32H184V24a8,8,0,0,0-16,0v8H88V24a8,8,0,0,0-16,0v8H48A16,16,0,0,0,32,48V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V48A16,16,0,0,0,208,32ZM72,48v8a8,8,0,0,0,16,0V48h80v8a8,8,0,0,0,16,0V48h24V80H48V48ZM208,208H48V96H208V208Z"/></svg>',
+    };
+
+    function historyElement(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = 'tdh-' + className;
+        if (text != null) node.textContent = text;
+        return node;
     }
 
-    function updateHistoryHeaderHeading(pageId) {
-        const heading = document.getElementById('tdh-history-page-heading');
-        if (!heading) return;
-        const label = getHistoryPageUiLabel(pageId);
-        heading.textContent = label;
-        const contentArea = document.getElementById('tomy-tomato-history-content');
-        if (contentArea && label) contentArea.setAttribute('aria-label', label);
+    function historyButton(label, action, icon, variant = '') {
+        const button = historyElement('button', variant);
+        button.type = 'button';
+        if (icon) {
+            button.innerHTML = HISTORY_ICONS[icon] || getTimerUiIconSvg(icon);
+            button.title = label;
+            button.setAttribute('aria-label', label);
+        }
+        if (variant !== 'icon') button.append(historyElement('span', '', label));
+        button.onclick = action;
+        return button;
+    }
+
+    function historySegments(items, selected, onSelect) {
+        const group = historyElement('div', 'segments');
+        for (const [key, label, icon] of items) {
+            const button = historyButton(label, () => onSelect(key), icon, icon ? 'icon' : '');
+            button.setAttribute('aria-pressed', String(key === selected));
+            group.append(button);
+        }
+        return group;
+    }
+
+    function historyMinutes(value) {
+        const minutes = Math.max(0, Math.round(value || 0));
+        const hours = Math.floor(minutes / 60);
+        if (!hours) return __tt('timer.minutes4', { roundedMinutes: minutes });
+        return minutes % 60 ? __tt('timer.hM', { hours, mins: minutes % 60 }) : __tt('timer.h2', { value1: hours });
+    }
+
+    function historyDateLabel(key, options) {
+        const locale = globalThis.__dockTomatoI18n?.locale || 'zh-CN';
+        return new Date(key + 'T12:00:00').toLocaleDateString(locale.replace('_', '-'), options);
+    }
+
+    function historyTarget() {
+        return Math.max(1, Math.round(Number(userSettings.dailyFocusTargetMinutes) || 180));
+    }
+
+    function getHistoryPageUiLabel(pageId) {
+        if (pageId === 'summary') return stripHistoryUiEmoji(__tt('timer.focusStatistics'));
+        if (pageId === 'routine') return stripHistoryUiEmoji(__tt('timer.routineStatistics'));
+        return __tt('history.daily');
     }
 
     async function showHistoryDialog(targetPage = 'summary') {
         // 完整清理可能存在的旧对话框，防止DOM残留导致界面变黑
         const oldDialog = document.getElementById('tomy-tomato-history-dialog');
         const oldBackdrop = document.getElementById('tomy-tomato-history-backdrop');
+        historyState.disposeEditor?.();
         if (oldDialog) oldDialog.remove();
         if (oldBackdrop) oldBackdrop.remove();
-        
+
         // 清理可能影响主题渲染的残留元素
         document.querySelectorAll('.tomato-task-highlight').forEach(el => {
             el.classList.remove('tomato-task-highlight');
@@ -22325,145 +22157,23 @@ function calculateWeeklyStats(dailyStatsArray) {
             includeShort: userSettings.hideShortRecords === false,
         });
         
-        // 保存到全局状态，供历史记录显示时使用
-        historyState.allRecords = allRecords;
-        
-        let filteredRecords = allRecords;
-        if (!userSettings.showBreakRecords) {
-            filteredRecords = allRecords.filter(r => hasLuminaHistoryRecords(r) || (r.mode !== 'break' && r.mode !== 'stopwatch-break'));
-        }
-        if (!userSettings.showIdleRecords) {
-            filteredRecords = filteredRecords.filter(r => hasLuminaHistoryRecords(r) || r?.mode !== 'idle');
-        }
-        
-        if (userSettings.hideShortRecords) {
-            filteredRecords = filteredRecords.filter(r => hasLuminaHistoryRecords(r) || !isSubMinuteHistoryRecord(r));
-        }
-
-        const existing = document.getElementById('tomy-tomato-history-dialog');
-        if (existing) existing.remove();
-
-        // 检测是否是移动端
-        const isMobile = isMobileDevice();
-
-        const backdrop = document.createElement('div');
+        const filteredRecords = filterVisibleHistory(allRecords);
+        const dateList = buildHistoryDateList(filteredRecords);
+        historyState = {
+            currentPage: targetPage, allRecords, filteredRecords, dateList,
+            trendRange: '30', trendType: 'bar', detailPeriod: 'day', allocation: 'focus',
+        };
+        const backdrop = historyElement('div');
         backdrop.id = 'tomy-tomato-history-backdrop';
-        backdrop.style.cssText = `
-            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-            background: rgba(0, 0, 0, 0.3); z-index: 2147483645; pointer-events: auto;
-        `;
-
-        const dialog = document.createElement('div');
+        const dialog = historyElement('div', 'dialog');
         dialog.id = 'tomy-tomato-history-dialog';
-        // 移动端适配：全屏显示
-        if (isMobile) {
-            dialog.style.cssText = `
-                position: fixed; top: 0; left: 0; right: 0; bottom: 0;
-                background: var(--b3-theme-background);
-                box-shadow: 0 -4px 20px rgba(0,0,0,0.25); z-index: 2147483646;
-                padding: 0; width: 100%; height: 100%;
-                display: flex; flex-direction: column; pointer-events: auto;
-                color: var(--b3-theme-on-background);
-                box-sizing: border-box;
-            `;
-        } else {
-            dialog.style.cssText = `
-                position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
-                background: var(--b3-theme-background); border: 1px solid var(--b3-theme-surface-light);
-                border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.25); z-index: 2147483646;
-                padding: 0; width: 95vw; max-width: 1200px; max-height: 85vh;
-                display: flex; flex-direction: column; pointer-events: auto;
-                color: var(--b3-theme-on-background);
-            `;
-        }
-
-        const topBar = document.createElement('div');
-        // 移动端适配：更紧凑的布局
-        if (isMobile) {
-            topBar.style.cssText = `
-                padding: 12px 16px 8px 16px;
-                border-bottom: 1px solid var(--b3-theme-surface-light);
-                background: var(--b3-theme-background);
-                z-index: 10;
-                flex-shrink: 0;
-            `;
-        } else {
-            topBar.style.cssText = `
-                padding: 12px 20px 8px 20px;
-                border-bottom: 1px solid var(--b3-theme-surface-light);
-                background: var(--b3-theme-background);
-                position: sticky;
-                top: 0;
-                z-index: 10;
-            `;
-        }
-
-        const titleBar = document.createElement('div');
-        titleBar.style.cssText = `display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; ${isMobile ? 'margin-bottom: 4px;' : ''}`;
-
-        // 移动端适配：添加拖动手柄
-        if (isMobile) {
-            const dragHandle = document.createElement('div');
-            dragHandle.style.cssText = `
-                width: 40px; height: 4px; background: var(--b3-theme-surface-light);
-                border-radius: 2px; position: absolute; top: 8px; left: 50%;
-                transform: translateX(-50%);
-            `;
-            topBar.appendChild(dragHandle);
-        }
-
-        const clearBtn = document.createElement('button');
-        clearBtn.textContent = __tt("timer.clear");
-        clearBtn.style.cssText = `
-            padding: 6px 10px; background: var(--b3-theme-error); color: white;
-            border: none; border-radius: 4px; cursor: pointer; font-size: 12px;
-            min-width: 60px; font-weight: normal; height: 32px;
-        `;
-        clearBtn.onclick = async () => {
-            if (confirm(__tt("timer.clearAllHistoryRecordsThisCannotBeUndone"))) {
-                const success = await replaceAllHistoryRecords([]);
-                if (success) {
-                    showToastDialog(__tt("timer.clearsuccess"), __tt("timer.allHistoryRecordsCleared"), 'info');
-                    dialog.remove();
-                    backdrop.remove();
-                }
-            }
-        };
-        titleBar.appendChild(clearBtn);
-
-        // 添加音频设置按钮
-        const audioSettingsBtn = document.createElement('button');
-        audioSettingsBtn.innerHTML = `⚙️ ${__tt("plugin.pomodorosettings")}`;
-        audioSettingsBtn.style.cssText = `
-            padding: 6px 10px; background: var(--b3-theme-surface-light); color: var(--b3-theme-on-background);
-            border: 1px solid var(--b3-theme-surface); border-radius: 4px; cursor: pointer;
-            font-size: 12px; min-width: 60px; font-weight: normal; height: 32px; margin-right: 8px;
-        `;
-        audioSettingsBtn.onclick = () => {
-            showSettingsDialog();
-        };
-        titleBar.appendChild(audioSettingsBtn);
-
-        const title = document.createElement('div');
-        setTimerUiIcon(title, 'tomato', __tt("timer.pomodorohistory"));
-        // 移动端适配：更小的字体
-        if (isMobile) {
-            title.style.cssText = `
-                font-weight: bold; font-size: 14px; color: var(--b3-theme-primary);
-                text-align: center; flex: 1; margin: 0 8px;
-            `;
-        } else {
-            title.style.cssText = `
-                font-weight: bold; font-size: 16px; color: var(--b3-theme-primary);
-                text-align: center; flex: 1; margin: 0 10px;
-            `;
-        }
-        title.style.justifyContent = 'center';
-        titleBar.appendChild(title);
-
-        // 🔧 新增：窗口外点击关闭功能（必须在 closeBtn.onclick 使用前定义）
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
+        dialog.setAttribute('aria-label', __tt('timer.pomodorohistory'));
+        dialog.dataset.mobile = isMobileDevice() ? '1' : '0';
         const closeHistoryDialog = () => {
             // 完整清理对话框和遮罩
+            historyState.disposeEditor?.();
             dialog.remove();
             backdrop.remove();
             // 确保清理彻底
@@ -22478,328 +22188,243 @@ function calculateWeeklyStats(dailyStatsArray) {
             historyState.dateList = [];
         };
 
-        const closeBtn = document.createElement('button');
-        closeBtn.textContent = __tt("common.close");
-        closeBtn.style.cssText = `
-            padding: 6px 12px; background: var(--b3-theme-surface-light); color: var(--b3-theme-on-background);
-            border: 1px solid var(--b3-theme-surface); border-radius: 4px; cursor: pointer;
-            font-size: 12px; min-width: 60px; font-weight: normal; height: 32px;
-        `;
-        closeBtn.onclick = closeHistoryDialog;
-        titleBar.appendChild(closeBtn);
+        const rail = historyElement('aside', 'rail');
+        const brand = historyElement('div', 'brand');
+        brand.innerHTML = getTimerUiIconSvg('tomato');
+        brand.append(historyElement('strong', '', __tt('timer.pomodoro4')), historyElement('span', '', __tt('history.history')));
+        const nav = historyElement('nav', 'nav');
+        nav.id = 'tomy-tomato-page-buttons';
+        const toggle = historyElement('input');
+        toggle.type = 'checkbox';
+        toggle.checked = userSettings.historyEditor.enabled;
+        toggle.onchange = () => setHistoryEditing(toggle.checked);
+        const label = historyElement('label', 'edit-switch');
+        label.innerHTML = HISTORY_ICONS['pencil-simple'];
+        label.append(__tt('timer.editmode'), toggle);
+        rail.append(brand, nav, historyElement('div', 'calendar'), historyElement('div', 'goal'), label);
 
-        topBar.appendChild(titleBar);
-
-        const editorRow = document.createElement('div');
-        editorRow.style.cssText = `display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin: ${isMobile ? '6px 0 2px 0' : '6px 0 2px 0'};`;
-        const editorLabel = document.createElement('label');
-        editorLabel.style.cssText = 'display: inline-flex; align-items: center; gap: 6px; font-size: 12px; opacity: 0.9; cursor: pointer;';
-        const editorToggle = document.createElement('input');
-        editorToggle.type = 'checkbox';
-        editorToggle.checked = userSettings?.historyEditor?.enabled === true;
-        editorToggle.style.cssText = 'width: 16px; height: 16px; cursor: pointer;';
-        editorToggle.onchange = async (e) => {
-            try { ensureUserSettings(); } catch (err) {}
-            try {
-                userSettings.historyEditor.enabled = !!e.target.checked;
+        const main = historyElement('main', 'main');
+        const header = historyElement('header', 'header');
+        const heading = historyElement('div', 'heading');
+        heading.append(historyElement('h1'), historyElement('small'));
+        const actions = historyElement('div', 'actions');
+        const preferences = historyElement('div', 'popover');
+        const more = historyElement('div', 'popover');
+        const showPanel = panel => {
+            const open = panel.hidden;
+            preferences.hidden = more.hidden = true;
+            panel.hidden = !open;
+        };
+        preferences.hidden = more.hidden = true;
+        for (const [key, text] of [
+            ['showBreakRecords', __tt('timer.showBreakRecords')], ['showIdleRecords', __tt('history.idle')],
+            ['groupByTimePeriod', __tt('timer.groupByTimeOfDay')], ['hideShortRecords', __tt('timer.doNotRecordSessionsShorterThanMinute')],
+            ['deleteWithoutConfirm', __tt('timer.deleteWithoutConfirmation')],
+        ]) {
+            const option = historyElement('label');
+            const box = historyElement('input');
+            box.type = 'checkbox';
+            box.checked = userSettings[key];
+            box.onchange = async () => {
+                userSettings[key] = box.checked;
                 await saveUserSettings();
-            } catch (err) {}
-            try { updatePageButtons(); } catch (err) {}
-            try {
-                const enabled = userSettings?.historyEditor?.enabled === true;
-                const cur = historyState?.currentPage || 'summary';
-                const isDayLike = cur === 'today' || cur === 'yesterday' || cur === 'day-before-yesterday' || /^\d{4}-\d{2}-\d{2}$/.test(cur);
-                if (enabled) showPage(isDayLike ? cur : 'today');
-                else showPage(cur);
-            } catch (err) {}
+                if (dialog.isConnected && key !== 'deleteWithoutConfirm') await refreshHistoryDialogIfOpen();
+            };
+            option.append(box, text);
+            preferences.append(option);
+        }
+        const goal = historyElement('input');
+        goal.type = 'number';
+        goal.min = '0.01';
+        goal.step = 'any';
+        goal.max = '24';
+        goal.value = String(Number((historyTarget() / 60).toFixed(2)));
+        goal.onchange = async () => {
+            if (goal.checkValidity() && goal.value) {
+                userSettings.dailyFocusTargetMinutes = Math.max(1, Math.round(Number(goal.value) * 60));
+                await saveUserSettings();
+                if (dialog.isConnected) showPage(historyState.currentPage);
+            }
+            goal.value = String(Number((historyTarget() / 60).toFixed(2)));
         };
-        editorLabel.appendChild(editorToggle);
-        const editorSwitchTrack = document.createElement('span');
-        editorSwitchTrack.className = 'tdh-switch-track';
-        editorSwitchTrack.setAttribute('aria-hidden', 'true');
-        editorLabel.appendChild(editorSwitchTrack);
-        editorLabel.appendChild(document.createTextNode(__tt("timer.editmode")));
-        editorRow.appendChild(editorLabel);
-        topBar.appendChild(editorRow);
-
-        const dateList = buildHistoryDateList(filteredRecords);
-
-        historyState = {
-            currentPage: 'summary',
-            dateList: dateList,
-            filteredRecords: filteredRecords,
-            allRecords: allRecords
-        };
-
-        const pageButtons = document.createElement('div');
-        pageButtons.id = 'tomy-tomato-page-buttons';
-        pageButtons.className = 'tdh-nav';
-
-        const contentArea = document.createElement('div');
-        contentArea.id = 'tomy-tomato-history-content';
-        contentArea.className = 'tdh-content';
-        contentArea.tabIndex = -1;
-
-        // 重建历史记录外壳：视觉层替换，事件、页面渲染与数据逻辑仍沿用原实现。
-        dialog.className = 'tdh-dialog';
-        dialog.dataset.mobile = isMobile ? '1' : '0';
-        dialog.setAttribute('role', 'dialog');
-        dialog.setAttribute('aria-modal', 'true');
-        dialog.setAttribute('aria-label', __tt('timer.pomodorohistory'));
-
-        const shellRail = document.createElement('aside');
-        shellRail.className = 'tdh-rail';
-        shellRail.setAttribute('aria-label', __tt('timer.viewHistory'));
-
-        const shellBrand = document.createElement('div');
-        shellBrand.className = 'tdh-brand';
-        title.className = 'tdh-brand-title';
-        title.removeAttribute('style');
-        shellBrand.appendChild(title);
-        const brandKicker = document.createElement('div');
-        brandKicker.className = 'tdh-brand-kicker';
-        brandKicker.textContent = stripHistoryUiEmoji(__tt('timer.viewHistory'));
-        shellBrand.appendChild(brandKicker);
-        shellRail.appendChild(shellBrand);
-
-        pageButtons.removeAttribute('style');
-        shellRail.appendChild(pageButtons);
-
-        const shellRailFooter = document.createElement('div');
-        shellRailFooter.className = 'tdh-rail-footer';
-        editorRow.className = 'tdh-rail-edit';
-        editorRow.removeAttribute('style');
-        editorLabel.className = 'tdh-switch-label';
-        editorLabel.removeAttribute('style');
-        editorToggle.className = 'tdh-switch-input';
-        editorToggle.removeAttribute('style');
-        shellRailFooter.appendChild(editorRow);
-        shellRail.appendChild(shellRailFooter);
-
-        const shellMain = document.createElement('main');
-        shellMain.className = 'tdh-main';
-
-        const shellHeader = document.createElement('header');
-        shellHeader.className = 'tdh-header';
-        const shellHeading = document.createElement('div');
-        shellHeading.className = 'tdh-header-context';
-        const shellHeadingDot = document.createElement('span');
-        shellHeadingDot.className = 'tdh-header-dot';
-        shellHeadingDot.setAttribute('aria-hidden', 'true');
-        const shellHeadingText = document.createElement('h1');
-        shellHeadingText.id = 'tdh-history-page-heading';
-        shellHeadingText.className = 'tdh-header-title';
-        shellHeadingText.textContent = getHistoryPageUiLabel(targetPage);
-        shellHeading.appendChild(shellHeadingDot);
-        shellHeading.appendChild(shellHeadingText);
-
-        const shellActions = document.createElement('div');
-        shellActions.className = 'tdh-header-actions';
-        clearBtn.className = 'tdh-btn tdh-btn-danger';
-        clearBtn.removeAttribute('style');
-        audioSettingsBtn.className = 'tdh-btn tdh-btn-quiet';
-        audioSettingsBtn.removeAttribute('style');
-        const timelineSettingsBtn = document.createElement('button');
-        timelineSettingsBtn.type = 'button';
-        timelineSettingsBtn.className = 'tdh-btn tdh-btn-quiet';
-        timelineSettingsBtn.innerHTML = __tt("timer.timelinesettings");
-        timelineSettingsBtn.title = __tt("timer.configureTheFullDayTimelineAtTheBottom");
-        timelineSettingsBtn.onclick = () => showTimelineSettingsDialog();
-        closeBtn.className = 'tdh-btn tdh-btn-secondary';
-        closeBtn.removeAttribute('style');
-        shellActions.appendChild(clearBtn);
-        shellActions.appendChild(timelineSettingsBtn);
-        shellActions.appendChild(audioSettingsBtn);
-        shellActions.appendChild(closeBtn);
-
-        shellHeader.appendChild(shellHeading);
-        shellHeader.appendChild(shellActions);
-        shellMain.appendChild(shellHeader);
-        contentArea.removeAttribute('style');
-        shellMain.appendChild(contentArea);
-        dialog.removeAttribute('style');
-        dialog.style.position = 'fixed';
-        dialog.style.top = '50%';
-        dialog.style.left = '50%';
-        dialog.style.transform = 'translate(-50%, -50%)';
-        dialog.style.zIndex = '2147483646';
-        dialog.style.pointerEvents = 'auto';
-        dialog.appendChild(shellRail);
-        dialog.appendChild(shellMain);
-
-        document.body.appendChild(backdrop);
-        document.body.appendChild(dialog);
-
-        // 监听背景遮罩点击事件，点击时关闭对话框
-        EventManager.add(backdrop, 'click', (e) => {
-            // 确保点击的是背景遮罩，而不是对话框内部
-            if (e.target === backdrop) {
+        goal.onkeydown = e => { if (e.key === 'Enter') goal.blur(); };
+        const goalLabel = historyElement('label', '', __tt('history.goalHours'));
+        goalLabel.append(goal);
+        preferences.append(goalLabel);
+        const prefsButton = historyButton(__tt('history.preferences'), () => showPanel(preferences), 'sliders-horizontal', 'icon');
+        const moreButton = historyButton(__tt('timer.moreActions'), () => showPanel(more), 'dots-three', 'icon');
+        more.append(historyButton(stripHistoryUiEmoji(__tt('timer.exportAsIcsCalendarFile')), async () => {
+            more.hidden = true;
+            await exportHistoryToICS();
+        }, 'calendar-blank'));
+        more.append(historyButton(__tt('history.clearAll'), async () => {
+            more.hidden = true;
+            if (confirm(__tt('timer.clearAllHistoryRecordsThisCannotBeUndone')) && await replaceAllHistoryRecords([])) {
+                showToastDialog(__tt('timer.clearsuccess'), __tt('timer.allHistoryRecordsCleared'), 'info');
                 closeHistoryDialog();
             }
-        }, true, 'history-dialog-backdrop');
-
-        // 绑定任务链接点击事件
+        }, 'trash', 'danger'));
+        actions.append(
+            historyButton(stripHistoryUiEmoji(__tt('plugin.pomodorosettings')), () => showSettingsDialog(), 'gear-six', 'setting'),
+            prefsButton, moreButton, historyButton(__tt('common.close'), closeHistoryDialog, 'close', 'icon'), preferences, more
+        );
+        dialog.addEventListener('click', e => {
+            if (!e.target.closest('.tdh-popover') && !prefsButton.contains(e.target) && !moreButton.contains(e.target)) {
+                preferences.hidden = more.hidden = true;
+            }
+        }, true);
+        dialog.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && (!preferences.hidden || !more.hidden)) {
+                preferences.hidden = more.hidden = true;
+                e.stopPropagation();
+            }
+        });
+        rail.querySelector('.tdh-goal').onclick = () => {
+            more.hidden = preferences.hidden = true;
+            showPanel(preferences);
+            goal.select();
+        };
+        header.append(heading, historyElement('div', 'tools'), actions);
+        const content = historyElement('div', 'content');
+        content.id = 'tomy-tomato-history-content';
+        content.tabIndex = -1;
+        main.append(header, content);
+        dialog.append(rail, main);
+        document.body.append(backdrop, dialog);
+        backdrop.onclick = closeHistoryDialog;
         setupTaskLinkListeners(dialog);
-
-        updatePageButtons();
         showPage(targetPage);
+    }
 
-        contentArea.focus();
+    function filterVisibleHistory(records) {
+        return records.filter(r => hasLuminaHistoryRecords(r) || (
+            (userSettings.showBreakRecords || (r.mode !== 'break' && r.mode !== 'stopwatch-break')) &&
+            (userSettings.showIdleRecords || r.mode !== 'idle') && (!userSettings.hideShortRecords || !isSubMinuteHistoryRecord(r))
+        ));
+    }
+
+    function setHistoryEditing(enabled, minute = null, record = null) {
+        ensureUserSettings();
+        userSettings.historyEditor.enabled = enabled;
+        void saveUserSettings();
+        historyState.editorJump = minute;
+        historyState.editorOpenRecord = record;
+        const page = historyState.currentPage;
+        showPage(enabled && !getHistoryPageDateKey(page) ? 'today' : page);
     }
 
     function updatePageButtons() {
-        const pageButtons = document.getElementById('tomy-tomato-page-buttons');
-        if (!pageButtons) return;
-
-        pageButtons.innerHTML = '';
-        
-        const { dateList, currentPage } = historyState;
-
-        const summaryBtn = createPageButton(__tt("timer.focusStatistics"), 'summary', currentPage === 'summary');
-        pageButtons.appendChild(summaryBtn);
-
-        const routineSummaryBtn = createPageButton(__tt("timer.routineStatistics"), 'routine', currentPage === 'routine');
-        pageButtons.appendChild(routineSummaryBtn);
-
+        const nav = document.getElementById('tomy-tomato-page-buttons');
+        if (!nav) return;
+        const rail = nav.parentNode;
+        const { currentPage, dateList } = historyState;
         const today = formatDateKey(new Date());
-        if (dateList.includes(today)) {
-            const todayBtn = createPageButton(__tt("timer.today"), 'today', currentPage === 'today');
-            pageButtons.appendChild(todayBtn);
+        const selected = getHistoryPageDateKey(currentPage);
+        rail.querySelector('input').checked = !!userSettings.historyEditor.enabled;
+        nav.replaceChildren();
+        for (const [page, icon] of [['summary', 'chart-bar'], ['routine', 'chart-pie-slice'], ['day', 'notebook']]) {
+            const button = historyButton(getHistoryPageUiLabel(page), () => {
+                showPage(page === 'day' ? historyState.lastDay || 'today' : page);
+            }, icon);
+            if (page === (selected ? 'day' : currentPage)) button.setAttribute('aria-current', 'page');
+            nav.append(button);
         }
-
-        const yesterday = formatDateKey(new Date(Date.now() - 86400000));
-        if (dateList.includes(yesterday)) {
-            const yesterdayBtn = createPageButton(__tt("timer.yesterday"), 'yesterday', currentPage === 'yesterday');
-            pageButtons.appendChild(yesterdayBtn);
-        }
-
-        const dayBeforeYesterday = formatDateKey(new Date(Date.now() - 172800000));
-        if (dateList.includes(dayBeforeYesterday)) {
-            const dayBeforeBtn = createPageButton(__tt("timer.twoDaysAgo"), 'day-before-yesterday', currentPage === 'day-before-yesterday');
-            pageButtons.appendChild(dayBeforeBtn);
-        }
-
-        if (dateList.length > 0) {
-            // 日历类型日期选择器
-            const dateInputContainer = document.createElement('div');
-            dateInputContainer.className = 'tdh-date-picker';
-            
-            const dateInput = document.createElement('input');
-            dateInput.type = 'date';
-            dateInput.className = 'tdh-rail-date-input';
-            dateInput.inputMode = 'none';
-            
-            // 显示当前页面对应的日期；只读通过键盘拦截和 showPicker 实现。
-            const currentPageDate = getHistoryPageDateKey(historyState.currentPage);
-            if (currentPageDate) {
-                dateInput.value = currentPageDate;
-            }
-            
-            // 限制日期范围（只在有数据的日期范围内）
-            const sortedDates = dateList.slice().sort((a, b) => new Date(a) - new Date(b));
-            if (sortedDates.length > 0) {
-                dateInput.min = sortedDates[0];
-                dateInput.max = sortedDates[sortedDates.length - 1];
-            }
-            
-            dateInput.onchange = () => {
-                const selectedDate = dateInput.value;
-                if (selectedDate && dateList.includes(selectedDate)) {
-                    showPage(selectedDate);
-                } else {
-                    // 如果选择的日期没有数据，恢复到当前显示的日期
-                    dateInput.value = getHistoryPageDateKey(historyState.currentPage) || '';
-                    if (selectedDate && !dateList.includes(selectedDate)) {
-                        showToastDialog(__tt("timer.notice"), __tt("timer.noPomodoroRecordsOn", { selectedDate: selectedDate }), 'info');
-                    }
-                }
+        const calendar = rail.querySelector('.tdh-calendar');
+        const marked = new Set(dateList);
+        const renderMonth = month => {
+            const first = month + '-01';
+            const step = delta => {
+                const date = new Date(first + 'T12:00:00');
+                date.setMonth(date.getMonth() + delta);
+                renderMonth(formatDateKey(date).slice(0, 7));
             };
-            
-            // 只通过原生日期弹出层选择，避免键盘输入分段修改年月日。
-            dateInput.addEventListener('click', (event) => {
-                if (typeof dateInput.showPicker !== 'function') return;
-                try {
-                    dateInput.showPicker();
-                    event.preventDefault();
-                } catch (e) {}
-            });
-            dateInput.addEventListener('paste', (event) => {
-                event.preventDefault();
-            });
-            dateInput.addEventListener('keydown', (event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    try {
-                        if (typeof dateInput.showPicker === 'function') dateInput.showPicker();
-                    } catch (e) {}
-                    return;
-                }
-                if (event.key === 'Tab' || event.key === 'Escape') return;
-                event.preventDefault();
-            });
-            dateInput.addEventListener('wheel', (event) => {
-                event.preventDefault();
-            }, { passive: false });
-            
-            dateInputContainer.appendChild(dateInput);
-            pageButtons.appendChild(dateInputContainer);
-        }
+            const next = historyButton(__tt('history.nextMonth'), () => step(1), 'caret-right', 'icon');
+            next.disabled = month >= today.slice(0, 7);
+            const row = historyElement('div', 'row');
+            row.append(historyElement('strong', '', historyDateLabel(first, { month: 'long', year: 'numeric' })),
+                historyButton(__tt('history.prevMonth'), () => step(-1), 'caret-left', 'icon'), next);
+            const grid = historyElement('div', 'dates');
+            const offset = (new Date(first + 'T12:00:00').getDay() + 6) % 7;
+            for (let i = 0; i < 7; i++) grid.append(historyElement('small', '', historyDateLabel(shiftHistoryDateKey(first, i - offset), { weekday: 'narrow' })));
+            for (let i = 0; i < 42; i++) {
+                const key = shiftHistoryDateKey(first, i - offset);
+                const button = historyButton(String(Number(key.slice(-2))), () => showPage(getHistoryPageIdForDate(key)));
+                button.disabled = key > today;
+                button.title = key;
+                button.setAttribute('aria-label', key);
+                if (key === (selected || today)) button.setAttribute('aria-current', 'date');
+                if (marked.has(key)) button.classList.add('tdh-marked');
+                if (!key.startsWith(month)) button.classList.add('tdh-other');
+                grid.append(button);
+            }
+            calendar.replaceChildren(row, grid);
+        };
+        renderMonth((selected || today).slice(0, 7));
+        const goal = rail.querySelector('.tdh-goal');
+        const todayRecords = historyState.filteredRecords.filter(r => getHistoryRecordDateKey(r) === today);
+        const minutes = calculateDailyStats(todayRecords).find(day => day.date === today)?.focusTime || 0;
+        const ratio = Math.round(minutes * 100 / historyTarget());
+        const meter = historyElement('progress');
+        meter.max = 100;
+        meter.value = ratio;
+        const summary = historyElement('div', 'row');
+        summary.append(historyElement('strong', '', historyMinutes(minutes)), ' / ' + historyMinutes(historyTarget()), historyElement('small', '', ratio + '%'));
+        goal.replaceChildren(historyButton(__tt('history.goal'), null, 'target'), summary, meter);
     }
 
-    function createPageButton(text, pageId, isActive) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = stripHistoryUiEmoji(text);
-        button.dataset.page = pageId;
-        button.className = 'tdh-nav-btn' + (isActive ? ' is-active' : '');
-        if (isActive) button.setAttribute('aria-current', 'page');
-        
-        button.onclick = () => {
-            showPage(pageId);
+    function historyDayTools(tools, date) {
+        const input = historyElement('input');
+        input.type = 'date';
+        input.value = date;
+        input.max = formatDateKey(new Date());
+        input.setAttribute('aria-label', __tt('timer.date'));
+        input.onchange = () => {
+            if (input.value && input.checkValidity()) showPage(getHistoryPageIdForDate(input.value));
+            else input.value = date;
         };
-        
-        return button;
+        const next = historyButton(__tt('history.nextDay'), () => navigateToPage(1), 'caret-right', 'icon');
+        next.disabled = date >= input.max;
+        tools.append(historyButton(__tt('history.prevDay'), () => navigateToPage(-1), 'caret-left', 'icon'), input, next,
+            historySegments([['today', __tt('common.today')], ['yesterday', stripHistoryUiEmoji(__tt('timer.yesterday'))], ['day-before-yesterday', stripHistoryUiEmoji(__tt('timer.twoDaysAgo'))]], getHistoryPageIdForDate(date), showPage));
     }
 
     function showPage(pageId) {
+        const content = document.getElementById('tomy-tomato-history-content');
+        if (!content) return;
         if (pageId === 'editor') {
-            const cur = historyState?.currentPage || '';
-            const isDayLike = cur === 'today' || cur === 'yesterday' || cur === 'day-before-yesterday' || /^\d{4}-\d{2}-\d{2}$/.test(cur);
-            pageId = isDayLike ? cur : 'today';
+            setHistoryEditing(true);
+            return;
         }
+        const date = getHistoryPageDateKey(pageId);
+        historyState.disposeEditor?.();
+        historyState.disposeEditor = null;
+        const same = historyState.currentPage === pageId;
+        const top = same ? content.scrollTop : 0;
         historyState.currentPage = pageId;
-        updateHistoryHeaderHeading(pageId);
-        
-        const contentArea = document.getElementById('tomy-tomato-history-content');
-        if (!contentArea) return;
-        
-        updatePageButtons();
-        contentArea.innerHTML = '';
-
-        const contentWrapper = document.createElement('div');
-        contentWrapper.className = 'tdh-content-inner';
-        
-        if (pageId === 'summary') {
-            showSummaryPage(contentWrapper);
-        } else if (pageId === 'routine') {
-            showRoutineStatsPage(contentWrapper);
-        } else {
-            let targetDate;
-            if (pageId === 'today') {
-                targetDate = formatDateKey(new Date());
-            } else if (pageId === 'yesterday') {
-                targetDate = formatDateKey(new Date(Date.now() - 86400000));
-            } else if (pageId === 'day-before-yesterday') {
-                targetDate = formatDateKey(new Date(Date.now() - 172800000));
-            } else {
-                targetDate = pageId;
-            }
-            
-            const pageIndex = historyState.dateList.indexOf(targetDate);
-            showDayPage(contentWrapper, targetDate, pageIndex + 1);
+        if (date) {
+            historyState.lastDay = pageId;
+            if (!same) historyState.editorTimelineScrollTop = historyState.editorCursor = null;
         }
-        
-        contentArea.appendChild(contentWrapper);
+        const main = content.parentNode;
+        const label = getHistoryPageUiLabel(pageId);
+        main.querySelector('h1').textContent = label;
+        content.setAttribute('aria-label', label);
+        const subtitle = main.querySelector('.tdh-heading small');
+        const tools = main.querySelector('.tdh-tools');
+        tools.replaceChildren();
+        subtitle.textContent = '';
+        const wrapper = historyElement('div', 'content-inner');
+        content.replaceChildren(wrapper);
+        content.classList.toggle('tdh-editing', !!date && userSettings.historyEditor.enabled);
+        if (date) {
+            historyDayTools(tools, date);
+            subtitle.textContent = historyDateLabel(date, { weekday: 'short', month: 'short', day: 'numeric' }) +
+                (userSettings.historyEditor.enabled ? ' · ' + __tt('timer.editmode') : '');
+            showDayPage(wrapper, date, historyState.dateList.indexOf(date) + 1);
+        } else if (pageId === 'routine') showRoutineStatsPage(wrapper, tools, subtitle);
+        else showSummaryPage(wrapper, tools, subtitle);
+        updatePageButtons();
+        content.scrollTop = top;
     }
 
     function getHistoryPageDateKey(pageId) {
@@ -22849,8 +22474,6 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         const today = formatDateKey(new Date());
         if (adjacentDate > today) return null;
-        const oldestDate = dateList.length > 0 ? dateList[dateList.length - 1] : null;
-        if (oldestDate && adjacentDate < oldestDate) return null;
         return getHistoryPageIdForDate(adjacentDate);
     }
 
@@ -22862,203 +22485,37 @@ function calculateWeeklyStats(dailyStatsArray) {
         }
     }
 
-    function showSummaryPage(container) {
-        const { filteredRecords, allRecords, dateList } = historyState;
-
-        const pageIntro = document.createElement('div');
-        pageIntro.className = 'tdh-page-head';
-        const pageTitle = document.createElement('h2');
-        pageTitle.className = 'tdh-page-title';
-        pageTitle.textContent = getHistoryPageUiLabel('summary');
-        pageIntro.appendChild(pageTitle);
-        container.appendChild(pageIntro);
-        
-        const headerContainer = document.createElement('div');
-        headerContainer.className = 'tdh-summary-toolbar';
-        headerContainer.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 12px;
-        `;
-        
-        const configContainer = document.createElement('div');
-        configContainer.className = 'tdh-filter-chips';
-        configContainer.style.cssText = `
-            display: flex; flex-wrap: wrap; gap: 12px; justify-content: center;
-            align-items: center; flex: 1; margin: 0 10px;
-        `;
-        
-        const showBreakLabel = document.createElement('label');
-        showBreakLabel.className = 'tdh-filter-chip';
-        showBreakLabel.style.cssText = `
-            display: flex; align-items: center; gap: 6px; cursor: pointer;
-            font-size: 12px; white-space: nowrap;
-        `;
-        const showBreakCheckbox = document.createElement('input');
-        showBreakCheckbox.type = 'checkbox';
-        showBreakCheckbox.checked = userSettings.showBreakRecords;
-        showBreakCheckbox.onclick = async (e) => {
-            e.stopPropagation(); // 阻止事件冒泡，避免触发 backdrop 的关闭逻辑
-            userSettings.showBreakRecords = showBreakCheckbox.checked;
-            await saveUserSettings();
-            const dialog = document.getElementById('tomy-tomato-history-dialog');
-            const backdrop = document.getElementById('tomy-tomato-history-backdrop');
-            if (dialog) dialog.remove();
-            if (backdrop) backdrop.remove();
-            showHistoryDialog();
+    function showSummaryPage(container, tools, subtitle) {
+        const range = historyElement('select');
+        range.setAttribute('aria-label', __tt('history.trend'));
+        for (const days of ['7', '30', '90', 'recorded']) {
+            const label = days === 'recorded' ? __tt('history.recordDays') : __tt('history.range', { days });
+            range.add(new Option(label, days, false, historyState.trendRange === days));
+        }
+        range.onchange = () => {
+            historyState.trendRange = range.value;
+            showPage('summary');
         };
-        showBreakLabel.appendChild(showBreakCheckbox);
-        showBreakLabel.appendChild(document.createTextNode(__tt("timer.showBreakRecords")));
-        configContainer.appendChild(showBreakLabel);
-        
-        const groupLabel = document.createElement('label');
-        groupLabel.className = 'tdh-filter-chip';
-        groupLabel.style.cssText = `
-            display: flex; align-items: center; gap: 6px; cursor: pointer;
-            font-size: 12px; white-space: nowrap;
-        `;
-        const groupCheckbox = document.createElement('input');
-        groupCheckbox.type = 'checkbox';
-        groupCheckbox.checked = userSettings.groupByTimePeriod;
-        groupCheckbox.onclick = async (e) => {
-            e.stopPropagation(); // 阻止事件冒泡，避免触发 backdrop 的关闭逻辑
-            userSettings.groupByTimePeriod = groupCheckbox.checked;
-            await saveUserSettings();
-            const dialog = document.getElementById('tomy-tomato-history-dialog');
-            const backdrop = document.getElementById('tomy-tomato-history-backdrop');
-            if (dialog) dialog.remove();
-            if (backdrop) backdrop.remove();
-            showHistoryDialog();
-        };
-        groupLabel.appendChild(groupCheckbox);
-        groupLabel.appendChild(document.createTextNode(__tt("timer.groupByTimeOfDay")));
-        configContainer.appendChild(groupLabel);
-        
-        // 删除无需确认设置
-        const deleteConfirmLabel = document.createElement('label');
-        deleteConfirmLabel.className = 'tdh-filter-chip';
-        deleteConfirmLabel.style.cssText = `
-            display: flex; align-items: center; gap: 6px; cursor: pointer;
-            font-size: 12px; white-space: nowrap;
-        `;
-        const deleteConfirmCheckbox = document.createElement('input');
-        deleteConfirmCheckbox.type = 'checkbox';
-        deleteConfirmCheckbox.checked = userSettings.deleteWithoutConfirm;
-        deleteConfirmCheckbox.onclick = async (e) => {
-            e.stopPropagation(); // 阻止事件冒泡，避免触发 backdrop 的关闭逻辑
-            userSettings.deleteWithoutConfirm = deleteConfirmCheckbox.checked;
-            await saveUserSettings();
-        };
-        deleteConfirmLabel.appendChild(deleteConfirmCheckbox);
-        deleteConfirmLabel.appendChild(document.createTextNode(__tt("timer.deleteWithoutConfirmation")));
-        deleteConfirmLabel.title = __tt("timer.deleteHistoryRecordsWithoutAskingAgain");
-        configContainer.appendChild(deleteConfirmLabel);
-        
-        const hideShortLabel = document.createElement('label');
-        hideShortLabel.className = 'tdh-filter-chip';
-        hideShortLabel.style.cssText = `
-            display: flex; align-items: center; gap: 6px; cursor: pointer;
-            font-size: 12px; white-space: nowrap;
-        `;
-        const hideShortCheckbox = document.createElement('input');
-        hideShortCheckbox.type = 'checkbox';
-        hideShortCheckbox.checked = userSettings.hideShortRecords;
-        hideShortCheckbox.onclick = async (e) => {
-            e.stopPropagation(); // 阻止事件冒泡，避免触发 backdrop 的关闭逻辑
-            userSettings.hideShortRecords = hideShortCheckbox.checked;
-            await saveUserSettings();
-            const dialog = document.getElementById('tomy-tomato-history-dialog');
-            const backdrop = document.getElementById('tomy-tomato-history-backdrop');
-            if (dialog) dialog.remove();
-            if (backdrop) backdrop.remove();
-            showHistoryDialog();
-        };
-        hideShortLabel.appendChild(hideShortCheckbox);
-        hideShortLabel.appendChild(document.createTextNode(__tt("timer.doNotRecordSessionsShorterThanMinute")));
-        configContainer.appendChild(hideShortLabel);
-        
-        headerContainer.appendChild(configContainer);
-        container.appendChild(headerContainer);
-
-        if (filteredRecords.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'tdh-empty';
-            empty.textContent = __tt("timer.noSessionsYetStartYourFirstPomodoro");
-            empty.style.textAlign = 'center';
-            empty.style.opacity = '0.6';
-            empty.style.padding = '40px 0';
-            container.appendChild(empty);
+        tools.append(createTimeRangeFilter(), historyButton(stripHistoryUiEmoji(__tt('timer.timescopesettings')),
+            () => showFocusTimeSettingsDialog(), 'sliders-horizontal', 'link'), range);
+        const grouped = statsState.currentFilter === 'group';
+        const records = historyState.filteredRecords;
+        const stats = calculateDailyStats(grouped ? filterRecordsByFocusTime(records, statsState.currentGroupId) : records);
+        if (!stats.length) {
+            container.append(historyElement('p', 'empty', grouped ? __tt('timer.noRecordsInThisFocusPeriodGroup') : __tt('timer.noRecords')));
             return;
         }
-
-        // 创建过滤器
-        const filterContainer = createTimeRangeFilter();
-        container.appendChild(filterContainer);
-        
-        // ✅ v7.0 修复：确保先创建过滤器，再进行数据处理和渲染
-        let currentRecords = filteredRecords;
-        let dailyStatsArray = calculateDailyStats(filteredRecords);
-        
-        const enabledFocusGroups = Array.isArray(focusTimeSettings?.groups) ? focusTimeSettings.groups.filter(g => g?.enabled) : [];
-        if (statsState.currentFilter === 'group' && statsState.currentGroupId && enabledFocusGroups.length > 0) {
-            // 修复：检查 groupId 是否存在
-            const groupExists = enabledFocusGroups.some(g => g.id === statsState.currentGroupId);
-            if (groupExists) {
-                const focusRecords = filterRecordsByFocusTime(filteredRecords, statsState.currentGroupId);
-                currentRecords = focusRecords;
-                dailyStatsArray = calculateDailyStats(focusRecords);
-            } else {
-                // 修复：如果groupId不存在，重置为全部时间
-                Logger.warn(`GroupId ${statsState.currentGroupId} 不存在，重置为全部时间`);
-                statsState.currentFilter = 'all';
-                statsState.currentGroupId = null;
-            }
-        }
-        
-        // ✅ v7.0 修复：始终显示过滤器，即使无数据
-        if (dailyStatsArray && dailyStatsArray.length > 0) {
-            const insights = createHistoryInsightPanel(dailyStatsArray);
-            if (insights) {
-                container.appendChild(insights);
-            }
-            const chart = createFocusTimeChart(dailyStatsArray);
-            if (chart) {
-                container.appendChild(chart);
-            }
-            
-            const monthlyTable = createMonthlyStatsTable(dailyStatsArray);
-            if (monthlyTable) {
-                container.appendChild(monthlyTable);
-            }
-            
-            const weeklyTable = createWeeklyStatsTable(dailyStatsArray);
-            if (weeklyTable) {
-                container.appendChild(weeklyTable);
-            }
-            
-            const dailyTable = createDailyStatsTable(dailyStatsArray);
-            if (dailyTable) {
-                container.appendChild(dailyTable);
-            }
-        } else if (statsState.currentFilter === 'group') {
-            // 修复：专注时间组无数据时，显示提示但保留过滤器
-            const noDataMsg = document.createElement('div');
-            noDataMsg.style.cssText = `
-                padding: 40px;
-                background: var(--b3-theme-surface);
-                border-radius: 8px;
-                border: 1px solid var(--b3-theme-surface-light);
-                text-align: center;
-                margin: 20px 0;
-                color: var(--b3-theme-on-surface-light);
-            `;
-            noDataMsg.innerHTML = `
-                <p>📊 <strong>${__tt("timer.noRecordsInThisFocusPeriodGroup")}</strong></p>
-                <p style="font-size: 14px; margin-top: 8px;">${__tt("timer.selectAllTimeToViewEveryRecord")}</p>
-            `;
-            container.appendChild(noDataMsg);
-        }
+        renderHistoryTrend(container, stats, subtitle);
+        const periods = [['day', __tt('history.day')], ['week', __tt('history.week')], ['month', __tt('history.month')], ['all', __tt('history.all')]];
+        const selector = historySegments(periods, historyState.detailPeriod, key => {
+            historyState.detailPeriod = key;
+            showPage('summary');
+        });
+        container.append(historySection(__tt('history.details'), historyElement('small', '', __tt('history.allHistory')), selector));
+        const period = historyState.detailPeriod;
+        if (period === 'day' || period === 'all') container.append(historyStatsTable(stats, 'day'));
+        if (period === 'week' || period === 'all') container.append(historyStatsTable(calculateWeeklyStats(stats), 'week'));
+        if (period === 'month' || period === 'all') container.append(historyStatsTable(calculateMonthlyStats(stats), 'month'));
     }
 
     function getRoutineStatsDateRange(rangeKey) {
@@ -23315,6 +22772,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             return true;
         };
 
+        let count = 0;
         (records || []).forEach(r => {
             const dateStr = r?.date || getRecordDateKeyByEnd(r) || formatDateKey(r?.start);
             if (!isWithin(dateStr)) return;
@@ -23328,6 +22786,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             const isFocus = mode === 'countdown' || mode === 'stopwatch';
             const isBreak = mode === 'break' || mode === 'stopwatch-break';
             if (!isFocus && !isBreak) return;
+            count++;
 
             if (matchedMeta) {
                 const gid = matchedGroupId ? String(matchedGroupId) : '__ungrouped';
@@ -23408,7 +22867,7 @@ function calculateWeeklyStats(dailyStatsArray) {
         };
 
         return {
-            list,
+            list, count,
             focusPie: toPieItems('focus'),
             breakPie: toPieItems('break'),
             totalFocus,
@@ -23419,215 +22878,108 @@ function calculateWeeklyStats(dailyStatsArray) {
         };
     }
 
-    function createRoutinePieChartCard(titleText, items, totalMinutes) {
-        const isMobile = isMobileDevice();
-        const card = document.createElement('div');
-        card.className = 'tdh-card tdh-chart-card tdh-pie-card';
-        card.style.cssText = `
-            padding: 14px;
-            background: var(--b3-theme-surface);
-            border: 1px solid var(--b3-theme-surface-light);
-            border-radius: 10px;
-        `;
-        const title = document.createElement('div');
-        title.className = 'tdh-card-title';
-        title.textContent = titleText;
-        title.style.cssText = 'font-weight:600;color:var(--b3-theme-on-background);margin-bottom:10px;';
-        card.appendChild(title);
-
-        if (!totalMinutes || totalMinutes <= 0) {
-            const empty = document.createElement('div');
-            empty.style.cssText = 'padding:14px 0;color:var(--b3-theme-on-surface-light);font-size:13px;';
-            empty.textContent = __tt("timer.noDataYet");
-            card.appendChild(empty);
-            return card;
-        }
-
-        const wrap = document.createElement('div');
-        wrap.className = 'tdh-pie-wrap';
-        wrap.style.cssText = 'display:flex;gap:14px;align-items:center;flex-wrap:wrap;';
-        const pie = document.createElement('div');
-        pie.className = 'tdh-pie';
-        pie.style.cssText = `
-            width: ${isMobile ? 120 : 132}px;
-            height: ${isMobile ? 120 : 132}px;
-            border-radius: 50%;
-            border: 1px solid var(--b3-theme-surface-light);
-            background: var(--b3-theme-background);
-            flex: 0 0 auto;
-        `;
-
-        let angle = 0;
-        const parts = [];
-        (items || []).forEach(it => {
-            const v = Number(it?.value || 0);
-            if (!Number.isFinite(v) || v <= 0) return;
-            const deg = (v / totalMinutes) * 360;
-            const start = angle;
-            const end = angle + deg;
-            angle = end;
-            parts.push(`${it.color} ${start}deg ${end}deg`);
-        });
-        pie.style.background = `conic-gradient(${parts.join(',')})`;
-
-        const legend = document.createElement('div');
-        legend.className = 'tdh-pie-legend';
-        legend.style.cssText = `flex:1;min-width:${isMobile ? 0 : 200}px;`;
-        const legendList = document.createElement('div');
-        legendList.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
-        (items || []).forEach(it => {
-            const v = Number(it?.value || 0);
-            if (!Number.isFinite(v) || v <= 0) return;
-            const row = document.createElement('div');
-            row.style.cssText = isMobile
-                ? 'display:flex;flex-direction:column;align-items:stretch;gap:2px;'
-                : 'display:flex;align-items:center;justify-content:space-between;gap:10px;';
-            const left = document.createElement('div');
-            left.style.cssText = isMobile
-                ? 'display:flex;align-items:flex-start;gap:8px;min-width:0;width:100%;'
-                : 'display:flex;align-items:center;gap:8px;min-width:0;';
-            const dot = document.createElement('span');
-            dot.style.cssText = `width:10px;height:10px;border-radius:50%;background:${it.color};flex:0 0 auto;`;
-            const name = document.createElement('div');
-            name.textContent = it.label;
-            name.style.cssText = isMobile
-                ? 'font-size:13px;color:var(--b3-theme-on-background);line-height:1.2;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-width:0;'
-                : 'font-size:13px;color:var(--b3-theme-on-background);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;';
-            left.appendChild(dot);
-            left.appendChild(name);
-            const right = document.createElement('div');
-            const pct = Math.round((v / totalMinutes) * 100);
-            right.textContent = `${formatFocusTimeForTable(v)} · ${pct}%`;
-            right.style.cssText = isMobile
-                ? 'font-size:12px;color:var(--b3-theme-on-surface-light);white-space:nowrap;text-align:right;width:100%;'
-                : 'font-size:12px;color:var(--b3-theme-on-surface-light);white-space:nowrap;';
-            row.appendChild(left);
-            row.appendChild(right);
-            legendList.appendChild(row);
-        });
-        legend.appendChild(legendList);
-
-        wrap.appendChild(pie);
-        wrap.appendChild(legend);
-        card.appendChild(wrap);
-        return card;
+    function historyPercent(value, total) {
+        return (total ? Math.round(value * 1000 / total) / 10 : 0) + '%';
     }
 
-    function showRoutineStatsPage(container) {
-        const { filteredRecords } = historyState;
-        const isMobile = isMobileDevice();
+    function routineDistribution(title, items, total) {
+        const panel = historyElement('div', 'distribution');
+        const ring = historyElement('div', 'ring');
+        const center = historyElement('div');
+        center.append(historyElement('small', '', title), historyElement('strong', '', historyMinutes(total)));
+        ring.append(center);
+        const rank = historyElement('div', 'rank');
+        const stops = [];
+        let angle = 0;
+        for (const item of items) {
+            if (!(item.value > 0 && total > 0)) continue;
+            const end = angle + item.value / total * 360;
+            stops.push(item.color + ' ' + angle + 'deg ' + Math.max(angle, end - 1) + 'deg', 'var(--paper) 0 ' + end + 'deg');
+            angle = end;
+            const row = historyElement('div');
+            row.style.setProperty('--tone', item.color);
+            const bar = historyElement('progress');
+            bar.max = total;
+            bar.value = item.value;
+            row.append(historyElement('span', '', item.label), bar, historyElement('b', '', historyMinutes(item.value)),
+                historyElement('small', '', historyPercent(item.value, total)));
+            rank.append(row);
+        }
+        if (stops.length) ring.style.background = 'conic-gradient(' + stops.join(',') + ')';
+        else rank.append(historyElement('small', '', __tt('timer.noRecords')));
+        panel.append(ring, rank);
+        return panel;
+    }
+
+    function routineDetails(stats) {
+        const table = historyElement('div', 'groups');
+        const head = historyElement('div', 'group-row');
+        for (const label of [__tt('kernel.group'), __tt('timer.focus'), __tt('timer.rest'), __tt('timer.total'), __tt('history.share')]) {
+            head.append(historyElement('span', '', label));
+        }
+        table.append(head);
+        const appendRow = (group, nested) => {
+            const expandable = !nested && group.buttons?.length && !String(group.id).startsWith('__other_');
+            const row = historyElement(expandable ? 'button' : 'div', 'group-row');
+            const name = historyElement('span', '', group.label || group.name);
+            name.style.setProperty('--tone', group.color);
+            if (nested) {
+                row.classList.add('tdh-subgroup');
+                if (group.icon && !String(group.icon).startsWith('img:')) name.prepend(group.icon + ' ');
+            }
+            const empty = group.id === '__unrecorded';
+            row.append(name, historyElement('span', '', empty ? '-' : historyMinutes(group.focus)),
+                historyElement('span', '', empty ? '-' : historyMinutes(group.break)), historyElement('strong', '', historyMinutes(group.total)),
+                historyElement('span', '', historyPercent(group.total, stats.rangeTotalMinutes)));
+            table.append(row);
+            if (expandable) {
+                const expanded = routineStatsState.expandedGroups[group.id] === true;
+                row.setAttribute('aria-expanded', String(expanded));
+                row.onclick = () => {
+                    routineStatsState.expandedGroups[group.id] = !expanded;
+                    table.replaceWith(routineDetails(stats));
+                };
+                if (expanded) group.buttons.forEach(item => appendRow(item, true));
+            }
+        };
+        stats.list.forEach(item => appendRow(item, false));
+        if (!stats.list.length) table.append(historyElement('p', 'empty', __tt('timer.noRecords')));
+        return table;
+    }
+
+    function showRoutineStatsPage(container, tools, subtitle) {
         const range = getRoutineStatsSelectedRange();
         const rangeTotalMinutes = Math.max(0, Math.round((range.endMs - range.startMs) / 60000));
-        const includeUnrecorded = routineStatsState?.includeUnrecorded !== false;
-
-        const header = document.createElement('div');
-        header.className = 'tdh-routine-head';
-        header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;';
-        const title = document.createElement('div');
-        title.className = 'tdh-routine-title-block';
-        title.innerHTML = `<div class="tdh-page-title">${getHistoryPageUiLabel('routine')}</div>
-<div class="tdh-page-sub">${__tt("timer.timeByRoutineButtonUnmatchedSessionsAppearUnderOther")}</div>`;
-        header.appendChild(title);
-
-        const rangeBar = document.createElement('div');
-        rangeBar.className = 'tdh-range-bar';
-        rangeBar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;';
-        const mkRangeBtn = (key, text) => {
-            const active = (routineStatsState?.selectionType || 'preset') === 'preset' && (routineStatsState?.range || 'today') === key;
-            const b = document.createElement('button');
-            b.textContent = text;
-            b.className = 'tdh-range-btn' + (active ? ' is-active' : '');
-            b.style.cssText = `
-                padding: 6px 10px;
-                background: ${active ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface)'};
-                color: ${active ? 'white' : 'var(--b3-theme-on-background)'};
-                border: 1px solid ${active ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface-light)'};
-                border-radius: 6px;
-                cursor: pointer;
-                font-size: 12px;
-                min-width: 64px;
-            `;
-            b.onclick = () => {
-                routineStatsState.range = key;
-                routineStatsState.selectionType = 'preset';
-                const contentArea = document.getElementById('tomy-tomato-history-content');
-                if (contentArea) showPage('routine');
-            };
-            return b;
-        };
-        rangeBar.appendChild(mkRangeBtn('today', __tt("common.today")));
-        rangeBar.appendChild(mkRangeBtn('week', __tt("timer.thisWeek")));
-        rangeBar.appendChild(mkRangeBtn('month', __tt("timer.thisMonth")));
-        rangeBar.appendChild(mkRangeBtn('year', __tt("timer.thisYear")));
-        header.appendChild(rangeBar);
-
-        container.appendChild(header);
-
-        const controlPanel = document.createElement('div');
-        controlPanel.className = 'tdh-filter-panel tdh-routine-controls';
-        controlPanel.style.cssText = `
-            margin-bottom: 12px;
-            padding: 12px;
-            background: var(--b3-theme-surface);
-            border: 1px solid var(--b3-theme-surface-light);
-            border-radius: 10px;
-            display: flex;
-            flex-wrap: wrap;
-            gap: 10px 12px;
-            align-items: center;
-        `;
-
-        const todayForRange = formatDateKey(new Date());
-
-        const mkLabel = (text) => {
-            const t = document.createElement('div');
-            t.className = 'tdh-panel-label';
-            t.textContent = text;
-            t.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);white-space:nowrap;';
-            return t;
-        };
-
-        const mkInput = (type, value) => {
-            const input = document.createElement('input');
-            input.type = type;
-            input.className = 'tdh-input tdh-routine-date-input';
-            input.value = value || '';
-            input.style.cssText = `
-                padding: 6px 10px;
-                border: 1px solid var(--b3-theme-surface-light);
-                border-radius: 6px;
-                background: var(--b3-theme-background);
-                color: var(--b3-theme-on-background);
-                font-size: 12px;
-                min-height: 30px;
-                box-sizing: border-box;
-            `;
+        const includeUnrecorded = routineStatsState.includeUnrecorded !== false;
+        const presets = [['today', __tt('common.today')], ['week', __tt('timer.thisWeek')], ['month', __tt('timer.thisMonth')], ['year', __tt('timer.thisYear')]];
+        const custom = routineStatsState.selectionType === 'range';
+        tools.append(historySegments(presets, custom ? null : routineStatsState.range, key => {
+            routineStatsState.range = key;
+            routineStatsState.selectionType = 'preset';
+            showPage('routine');
+        }));
+        const endTime = new Date(range.endMs);
+        const time = [endTime.getHours(), endTime.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+        subtitle.textContent = (range.start === range.end ? '' : range.start + ' ~ ') + range.end + ' ' + time;
+        subtitle.title = __tt('timer.timeByRoutineButtonUnmatchedSessionsAppearUnderOther');
+        const rangeInputs = historyElement('div', 'range-inputs');
+        rangeInputs.hidden = !custom && !historyState.customDates;
+        tools.append(historyButton(__tt('history.custom'), () => {
+            rangeInputs.hidden = !rangeInputs.hidden;
+            historyState.customDates = !rangeInputs.hidden;
+        }, 'calendar-blank', 'icon'));
+        const dateInput = (label, value) => {
+            const input = historyElement('input');
+            input.type = 'date';
+            input.value = value;
+            input.max = formatDateKey(new Date());
+            input.setAttribute('aria-label', label);
             return input;
         };
-
-        const rangeModeActive = (routineStatsState?.selectionType || 'preset') === 'range';
-        const rangeStartValue = rangeModeActive
-            ? String(routineStatsState?.selectedRangeStart || range.start || '').trim()
-            : range.start;
-        const rangeEndValue = rangeModeActive
-            ? String(routineStatsState?.selectedRangeEnd || range.end || '').trim()
-            : range.end;
-        const rangeLabel = mkLabel(__tt("timer.datescope2"));
-        const rangeInputs = document.createElement('div');
-        rangeInputs.className = 'tdh-filter-row';
-        rangeInputs.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
-        const rangeStartInput = mkInput('date', rangeStartValue);
-        const rangeEndInput = mkInput('date', rangeEndValue);
-        rangeStartInput.max = todayForRange;
-        rangeEndInput.min = rangeStartValue || '';
-        rangeEndInput.max = todayForRange;
-        rangeStartInput.style.minWidth = '128px';
-        rangeEndInput.style.minWidth = '128px';
-        rangeStartInput.setAttribute('aria-label', __tt("timer.startDate"));
-        rangeEndInput.setAttribute('aria-label', __tt("timer.endDate"));
-        const rangeSep = document.createElement('span');
-        rangeSep.textContent = __tt("timer.to");
-        rangeSep.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);';
+        const rangeStartInput = dateInput(__tt('timer.startDate'), range.start);
+        const rangeEndInput = dateInput(__tt('timer.endDate'), range.end);
+        const rangeSep = historyElement('span', '', __tt('timer.to'));
+        container.append(rangeInputs);
         const applyDateRange = (changedSide) => {
             let startValue = String(rangeStartInput.value || '').trim();
             let endValue = String(rangeEndInput.value || '').trim();
@@ -23666,257 +23018,51 @@ function calculateWeeklyStats(dailyStatsArray) {
         rangeInputs.appendChild(rangeSep);
         rangeInputs.appendChild(rangeEndInput);
 
-        const toggleLabel = document.createElement('label');
-        toggleLabel.className = 'tdh-filter-chip';
-        toggleLabel.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;font-size:12px;color:var(--b3-theme-on-background);';
-        const toggle = document.createElement('input');
+        const stats = calculateRoutineGroupStats(historyState.filteredRecords, range.start, range.end, rangeTotalMinutes, includeUnrecorded);
+        const metrics = [
+            ['clock', __tt('history.recorded'), historyMinutes(stats.totalAll), __tt('timer.daySummaryRecordCount', { count: stats.count })],
+            ['timer', __tt('history.focus'), historyMinutes(stats.totalFocus), historyPercent(stats.totalFocus, stats.totalAll)],
+            ['coffee', __tt('history.break'), historyMinutes(stats.totalBreak), historyPercent(stats.totalBreak, stats.totalAll)],
+        ];
+        const overview = [
+            { label: __tt('timer.focus'), value: stats.totalFocus, color: 'var(--blue)' },
+            { label: __tt('timer.rest'), value: stats.totalBreak, color: 'var(--green)' },
+        ];
+        if (includeUnrecorded) {
+            const days = 1 + Math.round((Date.parse(range.end) - Date.parse(range.start)) / 86400000);
+            metrics.push(['hourglass-medium', __tt('timer.unrecordedTime'), historyMinutes(stats.unrecordedMinutes), historyPercent(stats.unrecordedMinutes, stats.rangeTotalMinutes)],
+                ['calendar-blank', __tt('timer.totalTimeInRange'), historyMinutes(stats.rangeTotalMinutes), __tt('history.days', { days })]);
+            overview.push({ label: __tt('timer.unrecordedTime'), value: stats.unrecordedMinutes, color: 'var(--dim)' });
+        }
+        const choices = [['focus', __tt('timer.focus')], ['break', __tt('timer.rest')], ['overview', __tt('history.overview')], ['compare', __tt('history.compare')]];
+        const selected = historyState.allocation;
+        const selector = historySegments(choices, selected, key => {
+            historyState.allocation = key;
+            showPage('routine');
+        });
+        container.append(historyMetrics(metrics), historySection(__tt('history.allocation'), selector));
+        if (selected === 'focus' || selected === 'compare') container.append(routineDistribution(__tt('history.focus'), stats.focusPie, stats.totalFocus));
+        if (selected === 'break' || selected === 'compare') container.append(routineDistribution(__tt('history.break'), stats.breakPie, stats.totalBreak));
+        if (selected === 'overview' || selected === 'compare') container.append(routineDistribution(__tt('history.overview'), overview, stats.rangeTotalMinutes));
+        const label = historyElement('label');
+        const toggle = historyElement('input');
         toggle.type = 'checkbox';
         toggle.checked = includeUnrecorded;
         toggle.onchange = () => {
             routineStatsState.includeUnrecorded = toggle.checked;
-            const contentArea = document.getElementById('tomy-tomato-history-content');
-            if (contentArea) showPage('routine');
+            showPage('routine');
         };
-        const toggleText = document.createElement('span');
-        toggleText.textContent = __tt("timer.showUnrecordedTime");
-        toggleLabel.appendChild(toggle);
-        toggleLabel.appendChild(toggleText);
-
-        controlPanel.appendChild(rangeLabel);
-        controlPanel.appendChild(rangeInputs);
-        controlPanel.appendChild(toggleLabel);
-        container.appendChild(controlPanel);
-
-        const sub = document.createElement('div');
-        sub.className = 'tdh-range-summary';
-        sub.style.cssText = 'margin-bottom:12px;color:var(--b3-theme-on-surface-light);font-size:12px;';
-        sub.textContent = __tt("timer.range", { label: range.label, start: range.start, value3: range.end !== range.start ? ' ~ ' + range.end : '' });
-        container.appendChild(sub);
-
-        const stats = calculateRoutineGroupStats(filteredRecords, range.start, range.end, rangeTotalMinutes, includeUnrecorded);
-
-        const cardsRow = document.createElement('div');
-        cardsRow.className = 'tdh-kpi-grid';
-        cardsRow.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:12px;';
-        const mkCard = (label, minutes) => {
-            const c = document.createElement('div');
-            c.className = 'tdh-kpi-card';
-            c.style.cssText = 'padding:12px 14px;border-radius:10px;background:var(--b3-theme-surface);border:1px solid var(--b3-theme-surface-light);';
-            c.innerHTML = `<div style="font-size:12px;color:var(--b3-theme-on-surface-light);">${label}</div>
-<div style="font-size:18px;font-weight:700;color:var(--b3-theme-on-background);margin-top:4px;">${formatFocusTime(minutes)}</div>`;
-            return c;
-        };
-        cardsRow.appendChild(mkCard(__tt("timer.totalFocusTime"), stats.totalFocus));
-        cardsRow.appendChild(mkCard(__tt("timer.totalBreakTime"), stats.totalBreak));
-        cardsRow.appendChild(mkCard(__tt("timer.total"), stats.totalAll));
-        if (includeUnrecorded) {
-            cardsRow.appendChild(mkCard(__tt("timer.unrecordedTime"), stats.unrecordedMinutes));
-            cardsRow.appendChild(mkCard(__tt("timer.totalTimeInRange"), stats.rangeTotalMinutes));
-        }
-        container.appendChild(cardsRow);
-
-        const charts = document.createElement('div');
-        charts.className = 'tdh-chart-grid';
-        charts.style.cssText = `display:grid;grid-template-columns:repeat(auto-fit,minmax(${isMobile ? 260 : 320}px,1fr));gap:12px;margin-bottom:12px;`;
-        charts.appendChild(createRoutinePieChartCard(__tt("timer.focusdistributionPomodoroFocusstopwatch"), stats.focusPie, stats.totalFocus));
-        charts.appendChild(createRoutinePieChartCard(__tt("timer.restdistributionCountdownFocusstopwatch"), stats.breakPie, stats.totalBreak));
-        if (includeUnrecorded) {
-            charts.appendChild(createRoutinePieChartCard(__tt("timer.timeBreakdownIncludingUnrecordedTime"), [
-                { id: 'focus_total', label: __tt("timer.focus"), value: stats.totalFocus, color: 'var(--b3-theme-primary, #43A047)' },
-                { id: 'break_total', label: __tt("timer.rest"), value: stats.totalBreak, color: 'var(--b3-card-success-color, #1E88E5)' },
-                { id: 'unrecorded', label: __tt("timer.unrecordedTime"), value: stats.unrecordedMinutes, color: 'var(--b3-theme-on-surface-light, #BDBDBD)' }
-            ], stats.rangeTotalMinutes));
-        }
-        container.appendChild(charts);
-
-        const table = document.createElement('div');
-        table.className = 'tdh-card tdh-group-card';
-        table.style.cssText = `padding:${isMobile ? 12 : 14}px;background:var(--b3-theme-surface);border:1px solid var(--b3-theme-surface-light);border-radius:10px;${isMobile ? 'overflow-x:hidden;' : ''}`;
-        const tableTitle = document.createElement('div');
-        tableTitle.className = 'tdh-card-title';
-        tableTitle.textContent = __tt("timer.groupDetails");
-        tableTitle.style.cssText = 'font-weight:600;color:var(--b3-theme-on-background);margin-bottom:10px;';
-        table.appendChild(tableTitle);
-
-        if (!stats.list.length) {
-            const empty = document.createElement('div');
-            empty.style.cssText = 'padding:10px 0;color:var(--b3-theme-on-surface-light);font-size:13px;';
-            empty.textContent = __tt("timer.noRecords");
-            table.appendChild(empty);
-        } else {
-            const headerRow = document.createElement('div');
-            headerRow.className = 'tdh-group-row tdh-group-head';
-            headerRow.style.cssText = `display:grid;grid-template-columns:minmax(${isMobile ? 80 : 140}px,1fr) ${isMobile ? 48 : 86}px ${isMobile ? 48 : 86}px ${isMobile ? 48 : 86}px ${isMobile ? 40 : 66}px;gap:${isMobile ? 4 : 8}px;padding:8px 0;border-bottom:1px solid var(--b3-theme-surface-light);font-size:${isMobile ? 10 : 12}px;color:var(--b3-theme-on-surface-light);`;
-            headerRow.innerHTML = `<div>${__tt("kernel.group")}</div><div style="text-align:right;">${__tt("timer.focus")}</div><div style="text-align:right;">${__tt("timer.rest")}</div><div style="text-align:right;">${__tt("timer.total")}</div><div style="text-align:right;">${__tt("timer.share")}</div>`;
-            table.appendChild(headerRow);
-
-            const sortedGroupRows = [...stats.list].sort((a, b) => {
-                const aId = String(a?.id || '');
-                const bId = String(b?.id || '');
-                if (aId === '__unrecorded') return 1;
-                if (bId === '__unrecorded') return -1;
-                const av = Number(a?.total) || 0;
-                const bv = Number(b?.total) || 0;
-                return bv - av;
-            });
-
-            sortedGroupRows.forEach(row => {
-                const expandable = Array.isArray(row.buttons) && row.buttons.length > 0 && !String(row.id || '').startsWith('__other_');
-                const expanded = !!routineStatsState?.expandedGroups?.[row.id];
-                const r = document.createElement('div');
-                r.className = 'tdh-group-row';
-                r.style.cssText = `display:grid;grid-template-columns:minmax(${isMobile ? 80 : 140}px,1fr) ${isMobile ? 48 : 86}px ${isMobile ? 48 : 86}px ${isMobile ? 48 : 86}px ${isMobile ? 40 : 66}px;gap:${isMobile ? 4 : 8}px;padding:8px 0;border-bottom:1px dashed var(--b3-theme-surface-light);align-items:center;`;
-                if (expandable) r.style.cursor = 'pointer';
-                const left = document.createElement('div');
-                left.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
-                if (expandable) {
-                    const caret = document.createElement('span');
-                    caret.textContent = expanded ? '▾' : '▸';
-                    caret.style.cssText = 'width:14px;text-align:center;color:var(--b3-theme-on-surface-light);flex:0 0 auto;';
-                    left.appendChild(caret);
-                } else {
-                    const spacer = document.createElement('span');
-                    spacer.style.cssText = 'width:14px;flex:0 0 auto;';
-                    left.appendChild(spacer);
-                }
-                const dot = document.createElement('span');
-                dot.style.cssText = `width:10px;height:10px;border-radius:50%;background:${row.color};flex:0 0 auto;`;
-                const name = document.createElement('div');
-                name.textContent = row.label;
-                name.style.cssText = `font-size:${isMobile ? 12 : 13}px;color:var(--b3-theme-on-background);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`;
-                left.appendChild(dot);
-                left.appendChild(name);
-                const focus = document.createElement('div');
-                focus.style.cssText = `text-align:right;font-size:${isMobile ? 11 : 12}px;color:var(--b3-theme-on-background);white-space:nowrap;`;
-                focus.textContent = row.id === '__unrecorded' ? '-' : formatFocusTimeForTable(row.focus);
-                const br = document.createElement('div');
-                br.style.cssText = `text-align:right;font-size:${isMobile ? 11 : 12}px;color:var(--b3-theme-on-background);white-space:nowrap;`;
-                br.textContent = row.id === '__unrecorded' ? '-' : formatFocusTimeForTable(row.break);
-                const total = document.createElement('div');
-                total.style.cssText = `text-align:right;font-size:${isMobile ? 11 : 12}px;color:var(--b3-theme-on-background);font-weight:600;white-space:nowrap;`;
-                total.textContent = formatFocusTimeForTable(row.total);
-                const percent = document.createElement('div');
-                percent.style.cssText = `text-align:right;font-size:${isMobile ? 11 : 12}px;color:var(--b3-theme-on-surface-light);white-space:nowrap;`;
-                const pct = stats.rangeTotalMinutes > 0 ? Math.round((row.total / stats.rangeTotalMinutes) * 100) : 0;
-                percent.textContent = `${pct}%`;
-                r.appendChild(left);
-                r.appendChild(focus);
-                r.appendChild(br);
-                r.appendChild(total);
-                r.appendChild(percent);
-                table.appendChild(r);
-
-                if (expandable) {
-                    const details = document.createElement('div');
-                    details.style.cssText = `display:${expanded ? 'block' : 'none'};padding:6px 0 10px 0;border-bottom:1px dashed var(--b3-theme-surface-light);`;
-                    const inner = document.createElement('div');
-                    inner.style.cssText = 'margin-left:24px;padding:10px 12px;border-radius:10px;background:var(--b3-theme-background);border:1px solid var(--b3-theme-surface-light);';
-                    const groupTitle = document.createElement('div');
-                    groupTitle.textContent = row.label;
-                    groupTitle.style.cssText = `font-weight:600;color:var(--b3-theme-on-background);margin-bottom:8px;font-size:${isMobile ? 12 : 13}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
-                    inner.appendChild(groupTitle);
-                    const h = document.createElement('div');
-                    h.style.cssText = `display:grid;grid-template-columns:minmax(${isMobile ? 80 : 140}px,1fr) ${isMobile ? 48 : 78}px ${isMobile ? 48 : 78}px ${isMobile ? 48 : 78}px ${isMobile ? 40 : 58}px;gap:${isMobile ? 4 : 8}px;font-size:${isMobile ? 10 : 12}px;color:var(--b3-theme-on-surface-light);padding-bottom:8px;border-bottom:1px solid var(--b3-theme-surface-light);`;
-                    h.innerHTML = `<div>${__tt("timer.button")}</div><div style="text-align:right;">${__tt("timer.focus")}</div><div style="text-align:right;">${__tt("timer.rest")}</div><div style="text-align:right;">${__tt("timer.total")}</div><div style="text-align:right;">${__tt("timer.share")}</div>`;
-                    inner.appendChild(h);
-
-                    const toIcon = (val) => {
-                        const s = String(val || '').trim();
-                        if (!s) return '📌';
-                        if (s.startsWith('img:')) return '🖼';
-                        return s;
-                    };
-                    const sortedButtons = [...row.buttons].sort((a, b) => {
-                        const av = Number(a?.total) || 0;
-                        const bv = Number(b?.total) || 0;
-                        return bv - av;
-                    });
-                    sortedButtons.forEach(btn => {
-                        const rr = document.createElement('div');
-                        rr.style.cssText = `display:grid;grid-template-columns:minmax(${isMobile ? 80 : 140}px,1fr) ${isMobile ? 48 : 78}px ${isMobile ? 48 : 78}px ${isMobile ? 48 : 78}px ${isMobile ? 40 : 58}px;gap:${isMobile ? 4 : 8}px;align-items:center;padding:8px 0;border-bottom:1px dashed var(--b3-theme-surface-light);`;
-                        const l = document.createElement('div');
-                        l.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
-                        const d = document.createElement('span');
-                        d.style.cssText = `width:10px;height:10px;border-radius:50%;background:${btn.color};flex:0 0 auto;`;
-                        const ic = document.createElement('span');
-                        ic.textContent = toIcon(btn.icon);
-                        ic.style.cssText = 'flex:0 0 auto;';
-                        const nm = document.createElement('div');
-                        nm.textContent = btn.name;
-                        nm.style.cssText = `font-size:${isMobile ? 12 : 13}px;color:var(--b3-theme-on-background);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`;
-                        l.appendChild(d);
-                        l.appendChild(ic);
-                        l.appendChild(nm);
-                        const f = document.createElement('div');
-                        f.style.cssText = `text-align:right;font-size:${isMobile ? 11 : 12}px;color:var(--b3-theme-on-background);white-space:nowrap;`;
-                        f.textContent = formatFocusTimeForTable(btn.focus);
-                        const b = document.createElement('div');
-                        b.style.cssText = `text-align:right;font-size:${isMobile ? 11 : 12}px;color:var(--b3-theme-on-background);white-space:nowrap;`;
-                        b.textContent = formatFocusTimeForTable(btn.break);
-                        const t = document.createElement('div');
-                        t.style.cssText = `text-align:right;font-size:${isMobile ? 11 : 12}px;color:var(--b3-theme-on-background);font-weight:600;white-space:nowrap;`;
-                        t.textContent = formatFocusTimeForTable(btn.total);
-                        const p = document.createElement('div');
-                        p.style.cssText = `text-align:right;font-size:${isMobile ? 11 : 12}px;color:var(--b3-theme-on-surface-light);white-space:nowrap;`;
-                        const pct = stats.rangeTotalMinutes > 0 ? Math.round((btn.total / stats.rangeTotalMinutes) * 100) : 0;
-                        p.textContent = `${pct}%`;
-                        rr.appendChild(l);
-                        rr.appendChild(f);
-                        rr.appendChild(b);
-                        rr.appendChild(t);
-                        rr.appendChild(p);
-                        inner.appendChild(rr);
-                    });
-
-                    details.appendChild(inner);
-                    table.appendChild(details);
-                    const toggle = () => {
-                        const cur = !!routineStatsState?.expandedGroups?.[row.id];
-                        if (!routineStatsState.expandedGroups) routineStatsState.expandedGroups = {};
-                        routineStatsState.expandedGroups[row.id] = !cur;
-                        const contentArea = document.getElementById('tomy-tomato-history-content');
-                        if (contentArea) showPage('routine');
-                    };
-                    r.onclick = toggle;
-                }
-            });
-        }
-        container.appendChild(table);
+        label.append(toggle, __tt('timer.showUnrecordedTime'));
+        container.append(historySection(__tt('timer.groupDetails'), label), routineDetails(stats));
     }
 
     function createTimeRangeFilter() {
-        const filterContainer = document.createElement('div');
-        filterContainer.className = 'tdh-filter-panel';
-        filterContainer.style.cssText = `
-            margin-bottom: 16px;
-            padding: 12px;
-            background: var(--b3-theme-surface);
-            border-radius: 8px;
-            border: 1px solid var(--b3-theme-surface-light);
-        `;
-        
-        const filterLabel = document.createElement('div');
-        filterLabel.className = 'tdh-panel-label';
-        filterLabel.textContent = __tt("timer.timeRangeFilter");
-        filterLabel.style.cssText = `font-weight: bold; margin-bottom: 8px; color: var(--b3-theme-on-background);`;
-        filterContainer.appendChild(filterLabel);
-        
-        const filterSelectContainer = document.createElement('div');
-        filterSelectContainer.className = 'tdh-filter-row';
-        filterSelectContainer.style.cssText = `display: flex; align-items: center; gap: 8px;`;
-        
-        const filterSelect = document.createElement('select');
+        const filterSelect = historyElement('select');
         filterSelect.id = 'tomy-tomato-time-filter';
-        filterSelect.className = 'tdh-select';
-        filterSelect.style.cssText = `
-            padding: 6px 12px; border: 1px solid var(--b3-theme-surface-light); border-radius: 4px;
-            background: var(--b3-theme-background); color: var(--b3-theme-on-background);
-            font-size: 13px; cursor: pointer; flex: 1;
-        `;
-        
+        filterSelect.setAttribute('aria-label', __tt('timer.timeRangeFilter'));
         const allTimeOption = document.createElement('option');
         allTimeOption.value = 'all';
-        allTimeOption.textContent = __tt("timer.allTime");
+        allTimeOption.textContent = stripHistoryUiEmoji(__tt('timer.allTime'));
         allTimeOption.selected = statsState.currentFilter === 'all';
         filterSelect.appendChild(allTimeOption);
         
@@ -23954,772 +23100,101 @@ function calculateWeeklyStats(dailyStatsArray) {
                 await saveUserSettings();
             } catch (e) {}
             
-            // 修复：重新渲染统计页面
-            const contentArea = document.getElementById('tomy-tomato-history-content');
-            if (contentArea) {
-                contentArea.innerHTML = '';
-                const contentWrapper = document.createElement('div');
-                contentWrapper.className = 'tdh-content-inner';
-                showSummaryPage(contentWrapper);
-                contentArea.appendChild(contentWrapper);
-            }
+            if (filterSelect.isConnected) showPage('summary');
         };
-        
-        filterSelectContainer.appendChild(filterSelect);
-        
-        const focusSettingsBtn = document.createElement('button');
-        focusSettingsBtn.className = 'tdh-btn tdh-btn-quiet';
-        focusSettingsBtn.textContent = __tt("timer.timescopesettings");
-        focusSettingsBtn.style.cssText = `
-            padding: 6px 12px; background: var(--b3-theme-surface); color: var(--b3-theme-on-background);
-            border: 1px solid var(--b3-theme-surface-light); border-radius: 4px; cursor: pointer;
-            font-size: 12px; white-space: nowrap;
-        `;
-        focusSettingsBtn.onclick = async () => {
-            await showFocusTimeSettingsDialog();
-        };
-        filterSelectContainer.appendChild(focusSettingsBtn);
-        
-        filterContainer.appendChild(filterSelectContainer);
-        
-        // ========== 专注目标时间设定 ==========
-        const targetContainer = document.createElement('div');
-        targetContainer.className = 'tdh-target-row';
-        targetContainer.style.cssText = `
-            margin-top: 12px;
-            padding-top: 12px;
-            border-top: 1px dashed var(--b3-theme-surface-light);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        `;
-        
-        const targetLabel = document.createElement('label');
-        targetLabel.className = 'tdh-target-label';
-        targetLabel.textContent = __tt("timer.focustarget");
-        targetLabel.style.cssText = `
-            font-weight: bold;
-            color: var(--b3-theme-on-background);
-            white-space: nowrap;
-            font-size: 13px;
-        `;
-        targetContainer.appendChild(targetLabel);
-        
-        // 输入框容器
-        const inputWrapper = document.createElement('div');
-        inputWrapper.className = 'tdh-target-input';
-        inputWrapper.style.cssText = `
-            display: flex;
-            align-items: center;
-            flex: 1;
-        `;
-        
-        const targetInput = document.createElement('input');
-        targetInput.type = 'number';
-        targetInput.min = '0.5';
-        targetInput.max = '24';
-        targetInput.step = '0.5';
-        const currentHours = (userSettings.dailyFocusTargetMinutes || 180) / 60;
-        targetInput.value = currentHours % 1 === 0 ? currentHours : currentHours.toFixed(1);
-        targetInput.className = 'tdh-input';
-        targetInput.style.cssText = `
-            flex: 1;
-            padding: 6px 10px;
-            border: 1px solid var(--b3-theme-surface-light);
-            border-radius: 4px 0 0 4px;
-            background: var(--b3-theme-background);
-            color: var(--b3-theme-on-background);
-            font-size: 13px;
-            outline: none;
-        `;
-        targetInput.title = __tt("timer.enterHoursDecimalsSuchAsAreSupported");
-        
-        const targetUnit = document.createElement('span');
-        targetUnit.textContent = __tt("timer.h3");
-        targetUnit.className = 'tdh-unit';
-        targetUnit.style.cssText = `
-            padding: 6px 10px;
-            background: var(--b3-theme-surface);
-            color: var(--b3-theme-on-background);
-            border: 1px solid var(--b3-theme-surface-light);
-            border-left: none;
-            border-radius: 0 4px 4px 0;
-            font-size: 13px;
-        `;
-        
-        // 实时验证输入
-        targetInput.oninput = () => {
-            const value = parseFloat(targetInput.value);
-            if (isNaN(value) || value <= 0) {
-                targetInput.style.borderColor = 'var(--b3-theme-error, #F44336)';
-            } else {
-                targetInput.style.borderColor = 'var(--b3-card-success-color, #4CAF50)';
-            }
-        };
-        
-        // 失焦时保存
-        targetInput.onblur = async () => {
-            const value = parseFloat(targetInput.value);
-            
-            if (!isNaN(value) && value > 0) {
-                const minutes = Math.round(value * 60);
-                userSettings.dailyFocusTargetMinutes = Math.max(1, Math.min(1440, minutes));
-                await saveUserSettings();
-                
-                // 更新显示值
-                const newHours = userSettings.dailyFocusTargetMinutes / 60;
-                targetInput.value = newHours % 1 === 0 ? newHours : newHours.toFixed(1);
-                targetInput.style.borderColor = 'var(--b3-theme-surface-light)';
-                
-                // 刷新图表显示
-                const contentArea = document.getElementById('tomy-tomato-history-content');
-                if (contentArea) {
-                    contentArea.innerHTML = '';
-                    const contentWrapper = document.createElement('div');
-                    contentWrapper.className = 'tdh-content-inner';
-                    showSummaryPage(contentWrapper);
-                    contentArea.appendChild(contentWrapper);
-                }
-            } else {
-                // 恢复原值
-                const hours = (userSettings.dailyFocusTargetMinutes || 180) / 60;
-                targetInput.value = hours % 1 === 0 ? hours : hours.toFixed(1);
-                targetInput.style.borderColor = 'var(--b3-theme-surface-light)';
-            }
-        };
-        
-        // 回车键保存
-        targetInput.onkeydown = (e) => {
-            if (e.key === 'Enter') {
-                targetInput.blur();
-            }
-        };
-        
-        inputWrapper.appendChild(targetInput);
-        inputWrapper.appendChild(targetUnit);
-        targetContainer.appendChild(inputWrapper);
-        
-        filterContainer.appendChild(targetContainer);
-        
-        return filterContainer;
+        return filterSelect;
     }
 
-    function createMonthlyStatsTable(dailyStatsArray) {
-        if (!dailyStatsArray || dailyStatsArray.length === 0) return null;
-        
-        const monthlyStats = calculateMonthlyStats(dailyStatsArray);
-        
-        const container = document.createElement('div');
-        container.className = 'tdh-card tdh-table-card';
-        container.style.cssText = `
-            margin-top: 20px;
-            padding: 16px;
-            background: var(--b3-theme-surface);
-            border-radius: 8px;
-            border: 2px solid var(--b3-theme-surface-light);
-        `;
-
-        // 标题区域（包含折叠按钮）
-        const titleRow = document.createElement('div');
-        titleRow.className = 'tdh-card-head';
-        titleRow.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin-bottom: 12px;
-            gap: 8px;
-        `;
-
-        const title = document.createElement('div');
-        title.className = 'tdh-card-title';
-        title.textContent = stripHistoryUiEmoji(__tt("timer.monthlyStatistics"));
-        title.style.cssText = `
-            font-weight: bold;
-            font-size: 16px;
-            color: var(--b3-theme-primary);
-            text-align: center;
-        `;
-        titleRow.appendChild(title);
-
-        // 折叠按钮
-        const toggleBtn = document.createElement('button');
-        toggleBtn.className = 'tdh-fold-btn';
-        toggleBtn.innerHTML = '▼';
-        toggleBtn.title = __tt("timer.collapseExpand");
-        toggleBtn.style.cssText = `
-            background: transparent;
-            border: none;
-            cursor: pointer;
-            font-size: 12px;
-            color: var(--b3-theme-on-surface);
-            padding: 4px 6px;
-            border-radius: 3px;
-            transition: all 0.2s;
-        `;
-        toggleBtn.onmouseenter = () => {
-            toggleBtn.style.backgroundColor = 'var(--b3-theme-surface-light)';
-        };
-        toggleBtn.onmouseleave = () => {
-            toggleBtn.style.backgroundColor = 'transparent';
-        };
-
-        // 内容区域
-        const content = document.createElement('div');
-        content.className = 'tdh-card-body';
-
-        toggleBtn.onclick = () => {
-            if (content.style.display === 'none') {
-                content.style.display = '';
-                toggleBtn.innerHTML = '▼';
-            } else {
-                content.style.display = 'none';
-                toggleBtn.innerHTML = '◀';
+    function historyStatsTable(rows, period) {
+        const daily = period === 'day';
+        const weekly = period === 'week';
+        const block = historyElement('details', 'table-section');
+        block.open = true;
+        const title = daily ? __tt('timer.dailyDetails') : weekly ? __tt('timer.weeklyStatisticsMondaySunday') : __tt('timer.monthlyStatistics');
+        const summary = historyElement('summary', '', stripHistoryUiEmoji(title));
+        summary.hidden = historyState.detailPeriod !== 'all';
+        const scroll = historyElement('div', 'table-scroll');
+        const table = historyElement('table', 'stats-table');
+        scroll.append(table);
+        const head = table.createTHead().insertRow();
+        const label = daily ? __tt('timer.date') : weekly ? __tt('timer.week2') : __tt('timer.month');
+        for (const text of [label, __tt('history.goalRate'), __tt('history.focus'), __tt('history.tomatoes'), __tt('history.tomatoTime'),
+            __tt('history.stopwatches'), __tt('history.stopwatch'), __tt('history.break'), __tt('history.distract')]) {
+            head.append(historyElement('th', '', text));
+        }
+        const dailyTarget = historyTarget();
+        const today = new Date();
+        const body = table.createTBody();
+        const size = daily || weekly ? 10 : rows.length || 1;
+        const pages = Math.ceil(rows.length / size);
+        const pager = historyElement('div', 'pager');
+        const render = page => {
+            historyState[period + 'Page'] = page;
+            body.replaceChildren();
+            for (const stat of rows.slice((page - 1) * size, page * size)) {
+                const row = body.insertRow();
+                const name = daily ? stat.date : weekly ? stat.displayDate || formatWeek(stat.weekStart, stat.weekEnd) : formatMonth(stat.monthStart);
+                if (daily) {
+                    row.dataset.historyDate = stat.date;
+                    row.onclick = () => showPage(stat.date);
+                    row.insertCell().append(historyButton(name, null));
+                } else row.insertCell().textContent = name;
+                const target = dailyTarget * historyGoalDays(stat, today);
+                const rate = Math.round(100 * stat.focusTime / target);
+                const meter = historyElement('progress');
+                meter.max = 100;
+                meter.value = Math.min(100, rate);
+                meter.setAttribute('aria-hidden', 'true');
+                const cell = row.insertCell();
+                cell.title = historyMinutes(stat.focusTime) + ' / ' + historyMinutes(target);
+                cell.append(meter, rate + '%');
+                for (const value of [historyMinutes(stat.focusTime), stat.tomatoCount, historyMinutes(stat.tomatoActual),
+                    stat.stopwatchCount, historyMinutes(stat.stopwatchActual), historyMinutes(stat.breakActual), stat.distractionCount || 0]) {
+                    row.insertCell().textContent = value;
+                }
+            }
+            if (pages > 1) {
+                const prev = historyButton(__tt('history.previous'), () => render(page - 1), 'caret-left', 'icon');
+                const next = historyButton(__tt('history.next'), () => render(page + 1), 'caret-right', 'icon');
+                prev.disabled = page <= 1;
+                next.disabled = page >= pages;
+                const params = { currentPage: page, totalPages: pages, length: rows.length };
+                pager.replaceChildren(prev, daily ? __tt('timer.pageDays', params) : __tt('timer.pageWeeks', params), next);
             }
         };
+        render(Math.min(historyState[period + 'Page'] || 1, pages || 1));
+        block.append(summary, scroll, pager);
+        return block;
+    }
 
-        titleRow.appendChild(toggleBtn);
-        container.appendChild(titleRow);
+    function historyDayRange(dateKey) {
+        const startMs = toDateSafe(dateKey + 'T00:00:00')?.getTime();
+        if (!Number.isFinite(startMs)) return null;
+        return { startMs, endMs: startMs + 86400000 };
+    }
 
-        if (monthlyStats.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'tdh-empty tdh-empty-sm';
-            empty.textContent = __tt("timer.noMonthlyStatisticsYet");
-            empty.style.textAlign = 'center';
-            empty.style.opacity = '0.6';
-            empty.style.padding = '20px 0';
-            content.appendChild(empty);
-        } else {
-            const monthlyTable = document.createElement('div');
-            monthlyTable.className = 'tdh-table-scroll';
-            monthlyTable.style.cssText = `
-                font-size: 12px;
-                margin-bottom: 10px;
-                overflow-x: auto;
-                max-height: none;
-                overflow-y: visible;
-            `;
-            
-            let tableHTML = `
-                <div style="display: grid; grid-template-columns: 80px repeat(9, 1fr); gap: 5px; margin-bottom: 5px; padding: 8px; background: var(--b3-theme-surface-light); border-radius: 5px; min-width: 880px; font-weight: bold; position: sticky; top: 0; z-index: 1;">
-                    <div style="text-align: left;">${__tt("timer.month")}</div>
-                    <div style="text-align: center;">${__tt("timer.count", { value1: getTimerUiIconSvg('tomato') })}</div>
-                    <div style="text-align: center;">${__tt("timer.actual", { value1: getTimerUiIconSvg('tomato') })}</div>
-                    <div style="text-align: center;">${__tt("timer.planned2", { value1: getTimerUiIconSvg('tomato') })}</div>
-                    <div style="text-align: center;">${__tt("timer.count2")}</div>
-                    <div style="text-align: center;">${__tt("timer.duration")}</div>
-                    <div style="text-align: center;">${__tt("timer.duration2")}</div>
-                    <div style="text-align: center;">${__tt("timer.focus3")}</div>
-                    <div style="text-align: center;">${__tt("timer.distractions2")}</div>
-                    <div style="text-align: center;">${__tt("timer.progress")}</div>
-                </div>
-            `;
-            
-            monthlyStats.forEach((month, index) => {
-                const bgColor = index % 2 === 0 ? 'var(--b3-theme-background)' : 'var(--b3-theme-surface-light)';
-                const completionRate = month.tomatoPlanned > 0 ? Math.round((month.tomatoActual / month.tomatoPlanned) * 100) : 0;
-                const actualColor = completionRate >= 100 ? 'var(--b3-card-success-color, #4CAF50)' : (completionRate >= 80 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
-                const focusColor = month.focusTime >= 1200 ? 'var(--b3-card-success-color, #4CAF50)' : (month.focusTime >= 600 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
-                
-                tableHTML += `
-                    <div style="display: grid; grid-template-columns: 80px repeat(9, 1fr); gap: 5px; padding: 8px; background: ${bgColor}; border-bottom: 1px solid var(--b3-theme-surface-light); min-width: 880px;">
-                        <div style="text-align: left; font-weight: bold;">${formatMonth(month.monthStart)}</div>
-                        <div style="text-align: center;">${month.tomatoCount}</div>
-                        <div style="text-align: center; color: ${actualColor};">${__tt("timer.min4", { value1: formatHistoryStatNumber(month.tomatoActual) })}</div>
-                        <div style="text-align: center;">${__tt("timer.min4", { value1: formatHistoryStatNumber(month.tomatoPlanned) })}</div>
-                        <div style="text-align: center;">${month.stopwatchCount}</div>
-                        <div style="text-align: center;">${__tt("timer.min4", { value1: formatHistoryStatNumber(month.stopwatchActual) })}</div>
-                        <div style="text-align: center;">${__tt("timer.min4", { value1: formatHistoryStatNumber(month.breakActual) })}</div>
-                        <div style="text-align: center; color: ${focusColor}; font-weight: bold;">${formatFocusTimeForTable(month.focusTime)}</div>
-                        <div style="text-align: center;">${month.distractionCount || 0}</div>
-                        <div style="text-align: center; color: ${actualColor}; font-weight: bold;">${completionRate}%</div>
-                    </div>
-                `;
+    function historyDaySlices(records, dateKey) {
+        const range = historyDayRange(dateKey);
+        if (!range) return [];
+        const out = [];
+        for (const record of records) {
+            const startMs = toDateSafe(record?.start)?.getTime?.() || 0;
+            const endMs = toDateSafe(record?.end)?.getTime?.() || 0;
+            if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
+            if (!(startMs < range.endMs && endMs > range.startMs)) continue;
+            const sliceStartMs = Math.max(startMs, range.startMs);
+            const sliceEndMs = Math.min(endMs, range.endMs);
+            if (!(sliceEndMs > sliceStartMs)) continue;
+            out.push({
+                record,
+                sliceStartMs,
+                sliceEndMs,
+                sliceStartMin: (sliceStartMs - range.startMs) / 60000,
+                sliceEndMin: (sliceEndMs - range.startMs) / 60000
             });
-            
-            monthlyTable.innerHTML = tableHTML;
-            content.appendChild(monthlyTable);
         }
-
-        container.appendChild(content);
-        
-        return container;
-    }
-
-    function createWeeklyStatsTable(dailyStatsArray) {
-        if (!dailyStatsArray || dailyStatsArray.length === 0) return null;
-        
-        const weeklyStats = calculateWeeklyStats(dailyStatsArray);
-        
-        const container = document.createElement('div');
-        container.className = 'tdh-card tdh-table-card';
-        container.style.cssText = `
-            margin-top: 20px;
-            padding: 16px;
-            background: var(--b3-theme-surface);
-            border-radius: 8px;
-            border: 2px solid var(--b3-theme-surface-light);
-        `;
-
-        // 标题区域（包含折叠按钮）
-        const titleRow = document.createElement('div');
-        titleRow.className = 'tdh-card-head';
-        titleRow.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin-bottom: 12px;
-            gap: 8px;
-        `;
-
-        const title = document.createElement('div');
-        title.className = 'tdh-card-title';
-        title.textContent = stripHistoryUiEmoji(__tt("timer.weeklyStatisticsMondaySunday"));
-        title.style.cssText = `
-            font-weight: bold;
-            font-size: 16px;
-            color: var(--b3-theme-primary);
-            text-align: center;
-        `;
-        titleRow.appendChild(title);
-
-        // 折叠按钮
-        const toggleBtn = document.createElement('button');
-        toggleBtn.className = 'tdh-fold-btn';
-        toggleBtn.innerHTML = '▼';
-        toggleBtn.title = __tt("timer.collapseExpand");
-        toggleBtn.style.cssText = `
-            background: transparent;
-            border: none;
-            cursor: pointer;
-            font-size: 12px;
-            color: var(--b3-theme-on-surface);
-            padding: 4px 6px;
-            border-radius: 3px;
-            transition: all 0.2s;
-        `;
-        toggleBtn.onmouseenter = () => {
-            toggleBtn.style.backgroundColor = 'var(--b3-theme-surface-light)';
-        };
-        toggleBtn.onmouseleave = () => {
-            toggleBtn.style.backgroundColor = 'transparent';
-        };
-
-        // 内容区域
-        const content = document.createElement('div');
-        content.className = 'tdh-card-body';
-
-        toggleBtn.onclick = () => {
-            if (content.style.display === 'none') {
-                content.style.display = '';
-                toggleBtn.innerHTML = '▼';
-            } else {
-                content.style.display = 'none';
-                toggleBtn.innerHTML = '◀';
-            }
-        };
-
-        const headerActions = document.createElement('div');
-        headerActions.className = 'tdh-card-head-actions';
-        headerActions.appendChild(toggleBtn);
-        titleRow.appendChild(headerActions);
-        container.appendChild(titleRow);
-
-        if (weeklyStats.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'tdh-empty tdh-empty-sm';
-            empty.textContent = __tt("timer.noWeeklyStatisticsYet");
-            empty.style.textAlign = 'center';
-            empty.style.opacity = '0.6';
-            empty.style.padding = '20px 0';
-            content.appendChild(empty);
-        } else {
-            const weeklyTable = document.createElement('div');
-            weeklyTable.className = 'tdh-table-scroll';
-            weeklyTable.style.cssText = `
-                font-size: 12px;
-                margin-bottom: 10px;
-            `;
-            
-            // 分页设置
-            const ITEMS_PER_PAGE = 10;
-            const totalPages = Math.ceil(weeklyStats.length / ITEMS_PER_PAGE);
-            let currentPage = 1;
-            
-            // 分页控件容器
-            const paginationContainer = document.createElement('div');
-            paginationContainer.className = 'tdh-pagination';
-            paginationContainer.style.cssText = `
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                gap: 10px;
-                margin-bottom: 10px;
-                padding: 8px;
-                background: var(--b3-theme-surface-light);
-                border-radius: 5px;
-            `;
-            
-            const prevBtn = document.createElement('button');
-            prevBtn.className = 'tdh-page-btn';
-            prevBtn.innerHTML = '◀';
-            prevBtn.style.cssText = `
-                padding: 4px 10px;
-                background: var(--b3-theme-primary);
-                color: white;
-                border: none;
-                border-radius: 3px;
-                cursor: pointer;
-                font-size: 12px;
-            `;
-            prevBtn.disabled = currentPage <= 1;
-            
-            const pageInfo = document.createElement('span');
-            pageInfo.className = 'tdh-page-info';
-            pageInfo.style.cssText = `
-                font-size: 12px;
-                color: var(--b3-theme-on-surface);
-            `;
-            
-            const nextBtn = document.createElement('button');
-            nextBtn.className = 'tdh-page-btn';
-            nextBtn.innerHTML = '▶';
-            nextBtn.style.cssText = `
-                padding: 4px 10px;
-                background: var(--b3-theme-primary);
-                color: white;
-                border: none;
-                border-radius: 3px;
-                cursor: pointer;
-                font-size: 12px;
-            `;
-            nextBtn.disabled = currentPage >= totalPages;
-            
-            paginationContainer.appendChild(prevBtn);
-            paginationContainer.appendChild(pageInfo);
-            paginationContainer.appendChild(nextBtn);
-            titleRow.insertBefore(paginationContainer, headerActions);
-            
-            // 表格容器
-            const tableContainer = document.createElement('div');
-            tableContainer.className = 'tdh-data-grid';
-            tableContainer.style.cssText = `
-                max-height: none;
-                overflow-y: visible;
-                overflow-x: auto;
-            `;
-            
-            const renderPage = () => {
-                const startIdx = (currentPage - 1) * ITEMS_PER_PAGE;
-                const endIdx = Math.min(startIdx + ITEMS_PER_PAGE, weeklyStats.length);
-                const pageData = weeklyStats.slice(startIdx, endIdx);
-                
-                // 每次都重新生成表头，避免翻页时累积旧数据
-                let currentTableHTML = `
-                    <div style="display: grid; grid-template-columns: 120px repeat(9, 1fr); gap: 5px; margin-bottom: 5px; padding: 8px; background: var(--b3-theme-surface-light); border-radius: 5px; min-width: 880px; font-weight: bold; position: sticky; top: 0; z-index: 1;">
-                        <div style="text-align: left;">${__tt("timer.week2")}</div>
-                        <div style="text-align: center;">${__tt("timer.count", { value1: getTimerUiIconSvg('tomato') })}</div>
-                        <div style="text-align: center;">${__tt("timer.actual", { value1: getTimerUiIconSvg('tomato') })}</div>
-                        <div style="text-align: center;">${__tt("timer.planned2", { value1: getTimerUiIconSvg('tomato') })}</div>
-                        <div style="text-align: center;">${__tt("timer.count2")}</div>
-                        <div style="text-align: center;">${__tt("timer.duration")}</div>
-                        <div style="text-align: center;">${__tt("timer.duration2")}</div>
-                        <div style="text-align: center;">${__tt("timer.focus3")}</div>
-                        <div style="text-align: center;">${__tt("timer.distractions2")}</div>
-                        <div style="text-align: center;">${__tt("timer.progress")}</div>
-                    </div>
-                `;
-                
-                pageData.forEach((week, idx) => {
-                    const realIndex = startIdx + idx;
-                    const bgColor = realIndex % 2 === 0 ? 'var(--b3-theme-background)' : 'var(--b3-theme-surface-light)';
-                    const completionRate = week.tomatoPlanned > 0 ? Math.round((week.tomatoActual / week.tomatoPlanned) * 100) : 0;
-                    const actualColor = completionRate >= 100 ? 'var(--b3-card-success-color, #4CAF50)' : (completionRate >= 80 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
-                    const focusColor = week.focusTime >= 300 ? 'var(--b3-card-success-color, #4CAF50)' : (week.focusTime >= 150 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
-                    
-                    currentTableHTML += `
-                        <div style="display: grid; grid-template-columns: 120px repeat(9, 1fr); gap: 5px; padding: 8px; background: ${bgColor}; border-bottom: 1px solid var(--b3-theme-surface-light); min-width: 880px;">
-                            <div style="text-align: left; font-weight: bold;">${week.displayDate || formatWeek(week.weekStart, week.weekEnd)}</div>
-                            <div style="text-align: center;">${week.tomatoCount}</div>
-                            <div style="text-align: center; color: ${actualColor};">${__tt("timer.min4", { value1: formatHistoryStatNumber(week.tomatoActual) })}</div>
-                            <div style="text-align: center;">${__tt("timer.min4", { value1: formatHistoryStatNumber(week.tomatoPlanned) })}</div>
-                            <div style="text-align: center;">${week.stopwatchCount}</div>
-                            <div style="text-align: center;">${__tt("timer.min4", { value1: formatHistoryStatNumber(week.stopwatchActual) })}</div>
-                            <div style="text-align: center;">${__tt("timer.min4", { value1: formatHistoryStatNumber(week.breakActual) })}</div>
-                            <div style="text-align: center; color: ${focusColor}; font-weight: bold;">${formatFocusTimeForTable(week.focusTime)}</div>
-                            <div style="text-align: center;">${week.distractionCount || 0}</div>
-                            <div style="text-align: center; color: ${actualColor}; font-weight: bold;">${completionRate}%</div>
-                        </div>
-                    `;
-                });
-                
-                tableContainer.innerHTML = currentTableHTML;
-                pageInfo.textContent = __tt("timer.pageWeeks", { currentPage: currentPage, totalPages: totalPages, length: weeklyStats.length });
-                prevBtn.disabled = currentPage <= 1;
-                nextBtn.disabled = currentPage >= totalPages;
-            };
-            
-            prevBtn.onclick = () => {
-                if (currentPage > 1) {
-                    currentPage--;
-                    renderPage();
-                }
-            };
-            
-            nextBtn.onclick = () => {
-                if (currentPage < totalPages) {
-                    currentPage++;
-                    renderPage();
-                }
-            };
-            
-            // 如果只有一页，隐藏分页控件
-            if (totalPages <= 1) {
-                paginationContainer.style.display = 'none';
-            }
-            
-            renderPage();
-            weeklyTable.appendChild(tableContainer);
-            content.appendChild(weeklyTable);
-        }
-
-        container.appendChild(content);
-        
-        return container;
-    }
-
-    function createDailyStatsTable(dailyStatsArray) {
-        if (!dailyStatsArray || dailyStatsArray.length === 0) return null;
-        
-        const container = document.createElement('div');
-        container.className = 'tdh-card tdh-table-card';
-        container.style.cssText = `
-            margin-top: 20px;
-            padding: 16px;
-            background: var(--b3-theme-surface);
-            border-radius: 8px;
-            border: 2px solid var(--b3-theme-surface-light);
-        `;
-
-        // 标题区域（包含折叠按钮）
-        const titleRow = document.createElement('div');
-        titleRow.className = 'tdh-card-head';
-        titleRow.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin-bottom: 12px;
-            gap: 8px;
-        `;
-
-        const title = document.createElement('div');
-        title.className = 'tdh-card-title';
-        title.textContent = stripHistoryUiEmoji(__tt("timer.dailyDetails"));
-        title.style.cssText = `
-            font-weight: bold;
-            font-size: 16px;
-            color: var(--b3-theme-primary);
-            text-align: center;
-        `;
-        titleRow.appendChild(title);
-
-        // 折叠按钮
-        const toggleBtn = document.createElement('button');
-        toggleBtn.className = 'tdh-fold-btn';
-        toggleBtn.innerHTML = '▼';
-        toggleBtn.title = __tt("timer.collapseExpand");
-        toggleBtn.style.cssText = `
-            background: transparent;
-            border: none;
-            cursor: pointer;
-            font-size: 12px;
-            color: var(--b3-theme-on-surface);
-            padding: 4px 6px;
-            border-radius: 3px;
-            transition: all 0.2s;
-        `;
-        toggleBtn.onmouseenter = () => {
-            toggleBtn.style.backgroundColor = 'var(--b3-theme-surface-light)';
-        };
-        toggleBtn.onmouseleave = () => {
-            toggleBtn.style.backgroundColor = 'transparent';
-        };
-
-        // 内容区域
-        const content = document.createElement('div');
-        content.className = 'tdh-card-body';
-
-        toggleBtn.onclick = () => {
-            if (content.style.display === 'none') {
-                content.style.display = '';
-                toggleBtn.innerHTML = '▼';
-            } else {
-                content.style.display = 'none';
-                toggleBtn.innerHTML = '◀';
-            }
-        };
-
-        const headerActions = document.createElement('div');
-        headerActions.className = 'tdh-card-head-actions';
-        headerActions.appendChild(toggleBtn);
-        titleRow.appendChild(headerActions);
-        container.appendChild(titleRow);
-
-        const dailyTable = document.createElement('div');
-        dailyTable.className = 'tdh-table-scroll';
-        dailyTable.style.cssText = `
-            font-size: 12px;
-            margin-bottom: 10px;
-        `;
-        
-        // 分页设置
-        const ITEMS_PER_PAGE = 10;
-        const totalPages = Math.ceil(dailyStatsArray.length / ITEMS_PER_PAGE);
-        let currentPage = 1;
-        
-        // 分页控件容器
-        const paginationContainer = document.createElement('div');
-        paginationContainer.className = 'tdh-pagination';
-        paginationContainer.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 10px;
-            margin-bottom: 10px;
-            padding: 8px;
-            background: var(--b3-theme-surface-light);
-            border-radius: 5px;
-        `;
-        
-        const prevBtn = document.createElement('button');
-        prevBtn.className = 'tdh-page-btn';
-        prevBtn.innerHTML = '◀';
-        prevBtn.style.cssText = `
-            padding: 4px 10px;
-            background: var(--b3-theme-primary);
-            color: white;
-            border: none;
-            border-radius: 3px;
-            cursor: pointer;
-            font-size: 12px;
-        `;
-        prevBtn.disabled = currentPage <= 1;
-        
-        const pageInfo = document.createElement('span');
-        pageInfo.className = 'tdh-page-info';
-        pageInfo.style.cssText = `
-            font-size: 12px;
-            color: var(--b3-theme-on-surface);
-        `;
-        
-        const nextBtn = document.createElement('button');
-        nextBtn.className = 'tdh-page-btn';
-        nextBtn.innerHTML = '▶';
-        nextBtn.style.cssText = `
-            padding: 4px 10px;
-            background: var(--b3-theme-primary);
-            color: white;
-            border: none;
-            border-radius: 3px;
-            cursor: pointer;
-            font-size: 12px;
-        `;
-        nextBtn.disabled = currentPage >= totalPages;
-        
-        paginationContainer.appendChild(prevBtn);
-        paginationContainer.appendChild(pageInfo);
-        paginationContainer.appendChild(nextBtn);
-        titleRow.insertBefore(paginationContainer, headerActions);
-        
-        // 表格容器
-        const tableContainer = document.createElement('div');
-        tableContainer.className = 'tdh-data-grid';
-        tableContainer.style.cssText = `
-            max-height: none;
-            overflow-y: visible;
-            overflow-x: auto;
-        `;
-        
-        tableContainer.addEventListener('click', event => {
-            const row = event.target.closest('[data-history-date]');
-            if (row) showPage(row.dataset.historyDate);
-        });
-
-        const renderPage = () => {
-            const startIdx = (currentPage - 1) * ITEMS_PER_PAGE;
-            const endIdx = Math.min(startIdx + ITEMS_PER_PAGE, dailyStatsArray.length);
-            const pageData = dailyStatsArray.slice(startIdx, endIdx);
-            
-            // 每次都重新生成表头，避免翻页时累积旧数据
-            let currentTableHTML = `
-                <div style="display: grid; grid-template-columns: 90px repeat(9, 1fr); gap: 5px; margin-bottom: 5px; padding: 8px; background: var(--b3-theme-surface-light); border-radius: 5px; min-width: 980px; font-weight: bold; position: sticky; top: 0; z-index: 1;">
-                    <div style="text-align: left;">${__tt("timer.date")}</div>
-                    <div style="text-align: center;">${__tt("timer.count", { value1: getTimerUiIconSvg('tomato') })}</div>
-                    <div style="text-align: center;">${__tt("timer.actual", { value1: getTimerUiIconSvg('tomato') })}</div>
-                    <div style="text-align: center;">${__tt("timer.planned2", { value1: getTimerUiIconSvg('tomato') })}</div>
-                    <div style="text-align: center;">${__tt("timer.count2")}</div>
-                    <div style="text-align: center;">${__tt("timer.duration")}</div>
-                    <div style="text-align: center;">${__tt("timer.duration2")}</div>
-                    <div style="text-align: center;">${__tt("timer.focus3")}</div>
-                    <div style="text-align: center;">${__tt("timer.distractions2")}</div>
-                    <div style="text-align: center;">${__tt("timer.progress")}</div>
-                </div>
-            `;
-            
-            pageData.forEach((day, idx) => {
-                const realIndex = startIdx + idx;
-                const bgColor = realIndex % 2 === 0 ? 'var(--b3-theme-background)' : 'var(--b3-theme-surface-light)';
-                const completionRate = day.tomatoPlanned > 0 ? Math.round((day.tomatoActual / day.tomatoPlanned) * 100) : 0;
-                const actualColor = completionRate >= 100 ? 'var(--b3-card-success-color, #4CAF50)' : (completionRate >= 80 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
-                const focusColor = day.focusTime >= 60 ? 'var(--b3-card-success-color, #4CAF50)' : (day.focusTime >= 30 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
-                
-                currentTableHTML += `
-                    <div style="display: grid; grid-template-columns: 90px repeat(9, 1fr); gap: 5px; padding: 8px; background: ${bgColor}; border-bottom: 1px solid var(--b3-theme-surface-light); min-width: 980px; cursor: pointer;"
-                         data-history-date="${day.date}">
-                        <div style="text-align: left; font-weight: bold;">${day.date}</div>
-                        <div style="text-align: center;">${day.tomatoCount}</div>
-                        <div style="text-align: center; color: ${actualColor};">${__tt("timer.min4", { value1: formatHistoryStatNumber(day.tomatoActual) })}</div>
-                        <div style="text-align: center;">${__tt("timer.min4", { value1: formatHistoryStatNumber(day.tomatoPlanned) })}</div>
-                        <div style="text-align: center;">${day.stopwatchCount}</div>
-                        <div style="text-align: center;">${__tt("timer.min4", { value1: formatHistoryStatNumber(day.stopwatchActual) })}</div>
-                        <div style="text-align: center;">${__tt("timer.min4", { value1: formatHistoryStatNumber(day.breakActual) })}</div>
-                        <div style="text-align: center; color: ${focusColor}; font-weight: bold;">${formatFocusTimeForTable(day.focusTime)}</div>
-                        <div style="text-align: center;">${day.distractionCount || 0}</div>
-                        <div style="text-align: center; color: ${actualColor}; font-weight: bold;">${completionRate}%</div>
-                    </div>
-                `;
-            });
-            
-            tableContainer.innerHTML = currentTableHTML;
-            pageInfo.textContent = __tt("timer.pageDays", { currentPage: currentPage, totalPages: totalPages, length: dailyStatsArray.length });
-            prevBtn.disabled = currentPage <= 1;
-            nextBtn.disabled = currentPage >= totalPages;
-        };
-        
-        prevBtn.onclick = () => {
-            if (currentPage > 1) {
-                currentPage--;
-                renderPage();
-            }
-        };
-        
-        nextBtn.onclick = () => {
-            if (currentPage < totalPages) {
-                currentPage++;
-                renderPage();
-            }
-        };
-        
-        // 如果只有一页，隐藏分页控件
-        if (totalPages <= 1) {
-            paginationContainer.style.display = 'none';
-        }
-        
-        renderPage();
-        dailyTable.appendChild(tableContainer);
-        content.appendChild(dailyTable);
-        container.appendChild(content);
-        
-        return container;
+        out.sort((a, b) => a.sliceStartMs - b.sliceStartMs);
+        return out;
     }
 
     function showHistoryEditorPage(container, dateKey) {
@@ -24737,12 +23212,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             } catch (e) {}
         };
         const getAllRecords = () => (Array.isArray(historyState?.allRecords) ? historyState.allRecords : []);
-        const getDayRange = (dateKey) => {
-            const d = toDateSafe(`${String(dateKey || '').trim()}T00:00:00`);
-            const startMs = d?.getTime?.();
-            if (!Number.isFinite(startMs)) return null;
-            return { startMs, endMs: startMs + 86400000 };
-        };
+        const getDayRange = historyDayRange;
         const fmtHHMM = (ms) => {
             try {
                 const d = new Date(ms);
@@ -24762,20 +23232,9 @@ function calculateWeeklyStats(dailyStatsArray) {
                 return '';
             }
         };
-        const fmtDateTimeLocal = (d) => {
-            const pad = (n) => String(n).padStart(2, '0');
-            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-        };
-        const buildFilteredRecords = (records) => {
-            let out = Array.isArray(records) ? records.slice() : [];
-            if (!userSettings.showBreakRecords) out = out.filter(r => hasLuminaHistoryRecords(r) || (r?.mode !== 'break' && r?.mode !== 'stopwatch-break'));
-            if (!userSettings.showIdleRecords) out = out.filter(r => hasLuminaHistoryRecords(r) || r?.mode !== 'idle');
-            if (userSettings.hideShortRecords) out = out.filter(r => hasLuminaHistoryRecords(r) || !isSubMinuteHistoryRecord(r));
-            return out;
-        };
         const rebuildHistoryState = (records) => {
             historyState.allRecords = records;
-            historyState.filteredRecords = buildFilteredRecords(records);
+            historyState.filteredRecords = filterVisibleHistory(records);
             historyState.dateList = buildHistoryDateList(historyState.filteredRecords);
         };
         const findRecordIndex = (records, record) => {
@@ -24794,29 +23253,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             if (idx >= 0) return idx;
             return list.findIndex(r => r && r.start === start && r.end === end && r.mode === mode);
         };
-        const getDaySlices = (dateKey) => {
-            const range = getDayRange(dateKey);
-            if (!range) return [];
-            const out = [];
-            for (const record of getAllRecords()) {
-                const startMs = toDateSafe(record?.start)?.getTime?.() || 0;
-                const endMs = toDateSafe(record?.end)?.getTime?.() || 0;
-                if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
-                if (!(startMs < range.endMs && endMs > range.startMs)) continue;
-                const sliceStartMs = Math.max(startMs, range.startMs);
-                const sliceEndMs = Math.min(endMs, range.endMs);
-                if (!(sliceEndMs > sliceStartMs)) continue;
-                out.push({
-                    record,
-                    sliceStartMs,
-                    sliceEndMs,
-                    sliceStartMin: (sliceStartMs - range.startMs) / 60000,
-                    sliceEndMin: (sliceEndMs - range.startMs) / 60000
-                });
-            }
-            out.sort((a, b) => a.sliceStartMs - b.sliceStartMs);
-            return out;
-        };
+        const getDaySlices = date => historyDaySlices(getAllRecords(), date);
 
         const today = formatDateKey(new Date());
         const dateList = Array.isArray(historyState?.dateList) ? historyState.dateList : [];
@@ -24828,49 +23265,17 @@ function calculateWeeklyStats(dailyStatsArray) {
         historyState.editorDate = selectedDate;
         const records = getAllRecords();
 
-        const header = document.createElement('div');
-        header.className = 'tdh-editor-head';
-        header.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom: 12px; flex-wrap: wrap;';
-        const left = document.createElement('div');
-        left.className = 'tdh-editor-head-left';
-        left.style.cssText = 'display:flex; align-items:center; gap:8px; flex-wrap: wrap;';
-        const dateText = document.createElement('div');
-        dateText.className = 'tdh-editor-date';
-        dateText.textContent = selectedDate;
-        dateText.style.cssText = 'font-size: 13px; font-weight: 700; opacity: 0.95;';
-        left.appendChild(dateText);
-        header.appendChild(left);
-
-        const right = document.createElement('div');
-        right.className = 'tdh-editor-actions';
-        right.style.cssText = 'display:flex; align-items:center; gap:8px; flex-wrap: wrap; justify-content:flex-end;';
-        const tip = document.createElement('div');
-        tip.className = 'tdh-editor-tip';
-        tip.textContent = __tt("timer.selectARoutineThenClickAnEmptyTimelineArea");
-        tip.style.cssText = 'font-size: 12px; opacity: 0.75;';
-        right.appendChild(tip);
-        undoBtn = document.createElement('button');
-        undoBtn.type = 'button';
-        undoBtn.className = 'tdh-btn tdh-btn-quiet tdh-editor-undo';
-        undoBtn.textContent = __tt("timer.undo");
-        undoBtn.style.cssText = 'padding: 6px 10px; border-radius: 8px; border: 1px solid var(--b3-theme-surface-light); background: var(--b3-theme-surface); color: var(--b3-theme-on-background); font-size: 12px;';
-        right.appendChild(undoBtn);
-        header.appendChild(right);
-
-        container.appendChild(header);
-
-        const layout = document.createElement('div');
-        layout.className = 'tdh-editor-layout';
-        layout.style.cssText = `display: flex; align-items: ${isMobile ? 'stretch' : 'flex-start'}; gap: 12px; flex-direction: ${isMobile ? 'column' : 'row'};`;
-        container.appendChild(layout);
-        const main = document.createElement('div');
-        main.className = 'tdh-editor-main';
-        main.style.cssText = `flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; ${isMobile ? 'width: 100%;' : ''}`;
-        const side = document.createElement('div');
-        side.className = 'tdh-editor-side';
-        side.style.cssText = `${isMobile ? 'width: 100%;' : 'width: 260px; flex: 0 0 auto;'} display: flex; flex-direction: column; gap: 10px;`;
-        layout.appendChild(main);
-        layout.appendChild(side);
+        undoBtn = historyButton(__tt('timer.undo'), null, 'arrow-counter-clockwise', 'icon');
+        undoBtn.classList.add('tdh-editor-undo');
+        const precise = historyButton(__tt('history.precise'), () => openPreciseRecord(), 'plus', 'outline');
+        const done = historyButton(__tt('timer.done'), () => setHistoryEditing(false), 'check', 'primary');
+        const count = historyElement('small');
+        const header = historySection(__tt('history.editor'), count, undoBtn, precise, done);
+        const layout = historyElement('div', 'editor-layout');
+        const main = historyElement('div', 'editor-main');
+        const side = historyElement('div', 'editor-side');
+        layout.append(main, side);
+        container.append(header, layout);
 
         const dayRange = getDayRange(selectedDate);
         if (!dayRange) {
@@ -24891,18 +23296,16 @@ function calculateWeeklyStats(dailyStatsArray) {
         fillMinutes = Math.max(1, Math.min(180, Math.round(fillMinutes)));
         historyState.editorFillMinutes = fillMinutes;
 
-        const sideCard = document.createElement('div');
-        sideCard.className = 'tdh-card tdh-editor-side-card';
-        sideCard.style.cssText = 'border: 1px solid var(--b3-theme-surface-light); border-radius: 10px; padding: 10px; background: var(--b3-theme-background);';
-        const sideTitle = document.createElement('div');
-        sideTitle.className = 'tdh-card-title';
-        sideTitle.textContent = __tt("timer.routines");
-        sideTitle.style.cssText = 'font-size: 13px; font-weight: 600; margin-bottom: 8px;';
-        sideCard.appendChild(sideTitle);
-
-        const buttonList = document.createElement('div');
-        buttonList.className = 'tdh-routine-options';
-        buttonList.style.cssText = 'display:flex; flex-direction: column; gap: 8px; max-height: 280px; overflow: auto;';
+        const sideCard = historyElement('div', 'editor-side-card');
+        const sideTitle = historyButton(__tt('timer.routines'), () => {
+            historyState.routinesOpen = !historyState.routinesOpen;
+            side.classList.toggle('tdh-open', historyState.routinesOpen);
+            sideTitle.setAttribute('aria-expanded', String(historyState.routinesOpen));
+        }, 'notebook', 'side-title');
+        side.classList.toggle('tdh-open', !!historyState.routinesOpen);
+        sideTitle.setAttribute('aria-expanded', String(!!historyState.routinesOpen));
+        sideCard.append(sideTitle);
+        const buttonList = historyElement('div', 'routine-options');
         try {
             const savedTop = Number(historyState?.editorRoutineListScrollTop);
             if (Number.isFinite(savedTop) && savedTop >= 0) {
@@ -24945,26 +23348,11 @@ function calculateWeeklyStats(dailyStatsArray) {
                 : ((typeof cfg?.color === 'string' && cfg.color.trim()) ? cfg.color.trim() : null);
             item.type = 'button';
             item.className = 'tdh-routine-option' + (isActive ? ' is-active' : '');
-            item.style.cssText = `
-                display: flex;
-                align-items: center;
-                gap: 6px;
-                width: 100%;
-                text-align: left;
-                padding: 8px 10px;
-                border-radius: 8px;
-                border: 1px solid ${isActive ? 'var(--b3-theme-primary)' : 'var(--b3-theme-surface-light)'};
-                background: ${isActive ? 'rgba(33,150,243,0.12)' : 'var(--b3-theme-surface)'};
-                color: var(--b3-theme-on-background);
-                cursor: pointer;
-                font-size: 12px;
-                opacity: 0.95;
-                ${leftColor ? `box-shadow: inset 3px 0 0 ${leftColor};` : ''}
-            `;
+            if (leftColor) item.style.setProperty('--routine-color', leftColor);
 
             const iconWrap = document.createElement('span');
             iconWrap.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:16px;height:16px;';
-            const iconVal = isBlank ? '🕳️' : String(cfg?.icon || '').trim();
+            const iconVal = isBlank ? '' : String(cfg?.icon || '').trim();
             if (!isBlank && iconVal.startsWith('img:')) {
                 const path = iconVal.slice(4).trim();
                 const img = document.createElement('img');
@@ -24984,7 +23372,8 @@ function calculateWeeklyStats(dailyStatsArray) {
                     iconWrap.textContent = iconVal || '📌';
                 }
             } else {
-                iconWrap.textContent = iconVal || (isBlank ? '🕳️' : '📌');
+                if (iconVal) iconWrap.textContent = iconVal;
+                else iconWrap.innerHTML = isBlank ? HISTORY_ICONS.clock : getTimerUiIconSvg(cfg?.useBreakMode ? 'coffee' : 'timer');
             }
             item.appendChild(iconWrap);
 
@@ -25080,276 +23469,114 @@ function calculateWeeklyStats(dailyStatsArray) {
                 }
             } catch (e) {}
         };
-        fillRow.appendChild(fillLabel);
-        fillRow.appendChild(fillSlider);
-        sideCard.appendChild(fillRow);
-
-        side.appendChild(sideCard);
-
-        const timelineCard = document.createElement('div');
-        timelineCard.className = 'tdh-card tdh-editor-timeline-card';
-        timelineCard.style.cssText = `border: 1px solid var(--b3-theme-surface-light); border-radius: 10px; padding: ${isMobile ? 8 : 10}px; background: var(--b3-theme-background); width: 100%; box-sizing: border-box;`;
-        const timelineTitle = document.createElement('div');
-        timelineTitle.className = 'tdh-card-title tdh-editor-timeline-title';
-        timelineTitle.textContent = isMobile ? __tt("timer.calendarTimelineHoldAndDragRecordsToAdjustTap") : __tt("timer.calendarTimelineDragRecordsToAdjustClickEmptySpace");
-        timelineTitle.style.cssText = 'font-size: 12px; opacity: 0.85; margin-bottom: 8px;';
-        timelineCard.appendChild(timelineTitle);
-        const timelineScroll = document.createElement('div');
+        fillSlider.setAttribute('aria-label', fillLabel.textContent);
+        const presets = historyElement('div', 'presets');
+        for (const value of [5, 15, 25, 45, 60]) {
+            const button = historyButton(value + 'm', () => {
+                fillSlider.value = String(value);
+                fillSlider.dispatchEvent(new Event('input'));
+                fillSlider.dispatchEvent(new Event('change'));
+            });
+            button.setAttribute('aria-pressed', String(value === fillMinutes));
+            presets.append(button);
+        }
+        fillSlider.addEventListener('input', () => {
+            for (const button of presets.children) button.setAttribute('aria-pressed', String(button.textContent === fillSlider.value + 'm'));
+        });
+        fillRow.append(fillLabel, fillSlider, presets);
+        sideCard.append(fillRow);
+        side.append(sideCard);
+        const timelineCard = historyElement('div', 'editor-timeline-card');
+        const timelineScroll = historyElement('div', 'editor-timeline-scroll');
         timelineScroll.id = 'tomy-history-editor-timeline-scroll';
-        timelineScroll.className = 'tdh-editor-timeline-scroll';
-        timelineScroll.style.cssText = `border-radius: 10px; border: 1px solid var(--b3-theme-surface-light); overflow: auto; max-height: 520px; background: var(--b3-theme-surface); width: 100%; box-sizing: border-box;`;
-        try {
-            const savedTop = Number(historyState?.editorTimelineScrollTop);
-            if (Number.isFinite(savedTop) && savedTop >= 0) {
-                requestAnimationFrame(() => {
-                    try { timelineScroll.scrollTop = Math.max(0, savedTop); } catch (e) {}
-                });
-            }
-        } catch (e) {}
+        timelineScroll.title = isMobile ? __tt('timer.calendarTimelineHoldAndDragRecordsToAdjustTap') : __tt('timer.calendarTimelineDragRecordsToAdjustClickEmptySpace');
         try {
             timelineScroll.addEventListener('scroll', () => {
                 try { historyState.editorTimelineScrollTop = timelineScroll.scrollTop; } catch (e) {}
             }, { passive: true });
         } catch (e) {}
-        const timelineWrap = document.createElement('div');
-        timelineWrap.className = 'tdh-editor-timeline-wrap';
-        timelineWrap.style.cssText = `display: flex; gap: ${isMobile ? 6 : 10}px; padding: ${isMobile ? 8 : 10}px; min-width: ${isMobile ? '0' : '420px'}; width: 100%; box-sizing: border-box;`;
-        const timeCol = document.createElement('div');
-        timeCol.className = 'tdh-editor-time-col';
-        timeCol.style.cssText = `width: ${isMobile ? 40 : 48}px; flex: 0 0 auto; position: relative; height: 1440px;`;
-        const timeline = document.createElement('div');
-        timeline.className = 'tdh-editor-timeline';
-        timeline.style.cssText = `flex: 1; min-width: ${isMobile ? 0 : 260}px; position: relative; height: 1440px; border-radius: 10px; background: var(--b3-theme-background); overflow: hidden; cursor: crosshair;`;
+        const timelineWrap = historyElement('div', 'editor-timeline-wrap');
+        const timeCol = historyElement('div', 'editor-time-col');
+        const timeline = historyElement('div', 'editor-timeline');
         timelineWrap.appendChild(timeCol);
         timelineWrap.appendChild(timeline);
         timelineScroll.appendChild(timelineWrap);
         timelineCard.appendChild(timelineScroll);
         main.appendChild(timelineCard);
 
-        const openAdjustDialog = (record) => {
-            try {
-                const existing = document.getElementById('tomy-history-editor-dialog');
-                const existingBackdrop = document.getElementById('tomy-history-editor-backdrop');
-                if (existing) existing.remove();
-                if (existingBackdrop) existingBackdrop.remove();
-
-                const backdrop = document.createElement('div');
-                backdrop.id = 'tomy-history-editor-backdrop';
-                backdrop.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.35); z-index: 2147483647;';
-
-                const dialog = document.createElement('div');
-                dialog.id = 'tomy-history-editor-dialog';
-                dialog.style.cssText = 'position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 2147483648; background: var(--b3-theme-background); color: var(--b3-theme-on-background); border: 1px solid var(--b3-theme-surface-light); border-radius: 10px; width: 92vw; max-width: 420px; box-shadow: 0 10px 30px rgba(0,0,0,0.35); padding: 14px;';
-
-                const title = document.createElement('div');
-                title.textContent = __tt("timer.adjustStartAndEndTimes");
-                title.style.cssText = 'font-size: 14px; font-weight: 600; margin-bottom: 10px;';
-                dialog.appendChild(title);
-
-                const row = document.createElement('div');
-                row.style.cssText = 'display:flex; flex-direction: column; gap: 10px; margin-bottom: 12px;';
-
-                const startInput = document.createElement('input');
-                startInput.type = 'datetime-local';
-                startInput.style.cssText = 'padding: 8px 10px; border-radius: 8px; border: 1px solid var(--b3-theme-surface-light); background: var(--b3-theme-surface); color: var(--b3-theme-on-background);';
-                const endInput = document.createElement('input');
-                endInput.type = 'datetime-local';
-                endInput.style.cssText = startInput.style.cssText;
-
-                const startD = toDateSafe(record?.start);
-                const endD = toDateSafe(record?.end);
-                if (!isNaN(startD.getTime())) startInput.value = fmtDateTimeLocal(startD);
-                if (!isNaN(endD.getTime())) endInput.value = fmtDateTimeLocal(endD);
-
-                row.appendChild(startInput);
-                row.appendChild(endInput);
-                dialog.appendChild(row);
-
-                const footer = document.createElement('div');
-                footer.style.cssText = 'display:flex; justify-content:flex-end; gap: 8px;';
-                const cancel = document.createElement('button');
-                cancel.textContent = __tt("common.cancel");
-                cancel.style.cssText = 'padding: 8px 10px; border-radius: 8px; border: 1px solid var(--b3-theme-surface-light); background: var(--b3-theme-surface); color: var(--b3-theme-on-background); cursor:pointer;';
-                const ok = document.createElement('button');
-                ok.textContent = __tt("common.save");
-                ok.style.cssText = 'padding: 8px 10px; border-radius: 8px; border: 1px solid var(--b3-theme-primary); background: var(--b3-theme-primary); color: white; cursor:pointer;';
-
-                const close = () => { try { dialog.remove(); backdrop.remove(); } catch (e) {} };
-                cancel.onclick = close;
-                backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
-
-                ok.onclick = async () => {
-                    try {
-                        const ns = new Date(startInput.value);
-                        const ne = new Date(endInput.value);
-                        const startMs = ns?.getTime?.();
-                        const endMs = ne?.getTime?.();
-                        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
-                            showToastDialog(__tt("timer.notice"), __tt("timer.startEndinvalidTime"), 'info');
-                            return;
-                        }
-                        let committedRecord = null;
-                        let recordFound = false;
-                        const success = await mutateHistoryRecords(yearRecords => {
-                            const idx = findRecordIndex(yearRecords, record);
-                            if (idx < 0) return false;
-                            recordFound = true;
-                            updateHistoryRecordTimeFields(yearRecords[idx], ns, ne);
-                            committedRecord = { ...yearRecords[idx] };
-                            return true;
-                        }, { record });
-                        if (!recordFound) {
-                            showToastDialog(__tt("timer.notice"), __tt("timer.recordNotFoundItMayHaveBeenRefreshed"), 'info');
-                            close();
-                            return;
-                        }
-                        if (success) {
-                            markTimelineHistoryDirty();
-                            if (committedRecord) Object.assign(record, committedRecord);
-                            rebuildHistoryState(records);
-                            try { updatePageButtons(); } catch (e) {}
-                            close();
-                            showPage(historyState?.currentPage || selectedDate);
-                        } else {
-                            showToastDialog(__tt("timer.notice"), __tt("timer.savefailed"), 'error');
-                        }
-                    } catch (err) {
-                        Logger.warn('历史记录时间保存失败:', err);
-                        showToastDialog(__tt("timer.notice"), getHistoryMutationErrorMessage(err), 'error');
-                    }
-                };
-
-                footer.appendChild(cancel);
-                footer.appendChild(ok);
-                dialog.appendChild(footer);
-
-                document.body.appendChild(backdrop);
-                document.body.appendChild(dialog);
-            } catch (e) {}
-        };
-
-        const openSplitDialog = (record) => {
-            try {
-                const startD = toDateSafe(record?.start);
-                const endD = toDateSafe(record?.end);
-                if (isNaN(startD.getTime()) || isNaN(endD.getTime()) || endD.getTime() <= startD.getTime()) {
-                    showToastDialog(__tt("timer.notice"), __tt("timer.invalidRecordTime"), 'info');
+        const openPreciseRecord = () => {
+            const dialog = historyElement('dialog', 'precise');
+            const form = historyElement('form');
+            const close = () => dialog.close();
+            const routine = historyElement('select');
+            routine.add(new Option(__tt('history.blank'), '-1'));
+            routineButtons.forEach((button, i) => routine.add(new Option(button.name || String(i + 1), String(i))));
+            routine.value = String(selectedRoutineIndex ?? -1);
+            const start = historyElement('input');
+            const end = historyElement('input');
+            start.type = end.type = 'time';
+            start.required = end.required = true;
+            const midnight = historyElement('input');
+            midnight.type = 'checkbox';
+            let initial = Math.floor(historyState.editorCursor ?? Math.max(0, timelineScroll.scrollTop + 60));
+            for (const slice of slices) {
+                if (initial + historyState.editorFillMinutes <= slice.sliceStartMin) break;
+                initial = Math.max(initial, Math.ceil(slice.sliceEndMin));
+            }
+            start.value = fmtMinToHHMM(Math.min(1439, initial));
+            const updateEnd = () => {
+                const minute = start.valueAsNumber / 60000 + historyState.editorFillMinutes;
+                midnight.checked = end.disabled = minute >= 1440;
+                end.value = midnight.checked ? '00:00' : fmtMinToHHMM(minute);
+            };
+            updateEnd();
+            start.onchange = updateEnd;
+            midnight.onchange = () => { end.disabled = midnight.checked; };
+            const field = (label, input) => {
+                const row = historyElement('label', '', label);
+                row.append(input);
+                return row;
+            };
+            const error = historyElement('small', 'danger');
+            error.setAttribute('role', 'alert');
+            const save = historyButton(__tt('common.save'), null, 'check', 'primary');
+            save.type = 'submit';
+            const footer = historyElement('div', 'row');
+            footer.append(historyButton(__tt('common.cancel'), close), save);
+            form.append(historySection(__tt('history.precise'), historyButton(__tt('common.close'), close, 'close', 'icon')),
+                historyElement('small', '', selectedDate), field(__tt('timer.routines'), routine), field(__tt('history.start'), start),
+                field(__tt('history.end'), end), field(__tt('history.untilMidnight'), midnight), error, footer);
+            form.onsubmit = async e => {
+                e.preventDefault();
+                const from = start.valueAsNumber / 60000;
+                const to = midnight.checked ? 1440 : end.valueAsNumber / 60000;
+                if (!(to > from)) {
+                    error.textContent = __tt('timer.startEndinvalidTime');
                     return;
                 }
-                if (formatDateKey(startD) !== formatDateKey(endD)) {
-                    showToastDialog(__tt("timer.notice"), __tt("timer.recordsSpanningMultipleDaysCannotBeSplitYetAdjust"), 'info');
-                    return;
-                }
-
-                const existing = document.getElementById('tomy-history-editor-dialog');
-                const existingBackdrop = document.getElementById('tomy-history-editor-backdrop');
-                if (existing) existing.remove();
-                if (existingBackdrop) existingBackdrop.remove();
-
-                const backdrop = document.createElement('div');
-                backdrop.id = 'tomy-history-editor-backdrop';
-                backdrop.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.35); z-index: 2147483647;';
-
-                const dialog = document.createElement('div');
-                dialog.id = 'tomy-history-editor-dialog';
-                dialog.style.cssText = 'position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 2147483648; background: var(--b3-theme-background); color: var(--b3-theme-on-background); border: 1px solid var(--b3-theme-surface-light); border-radius: 10px; width: 92vw; max-width: 420px; box-shadow: 0 10px 30px rgba(0,0,0,0.35); padding: 14px;';
-
-                const title = document.createElement('div');
-                title.textContent = __tt("timer.splitRecord");
-                title.style.cssText = 'font-size: 14px; font-weight: 600; margin-bottom: 10px;';
-                dialog.appendChild(title);
-
-                const splitInput = document.createElement('input');
-                splitInput.type = 'datetime-local';
-                splitInput.style.cssText = 'padding: 8px 10px; border-radius: 8px; border: 1px solid var(--b3-theme-surface-light); background: var(--b3-theme-surface); color: var(--b3-theme-on-background); width: 100%; box-sizing: border-box; margin-bottom: 12px;';
-                const midMs = startD.getTime() + Math.floor((endD.getTime() - startD.getTime()) / 2);
-                splitInput.value = fmtDateTimeLocal(new Date(midMs));
-                dialog.appendChild(splitInput);
-
-                const footer = document.createElement('div');
-                footer.style.cssText = 'display:flex; justify-content:flex-end; gap: 8px;';
-                const cancel = document.createElement('button');
-                cancel.textContent = __tt("common.cancel");
-                cancel.style.cssText = 'padding: 8px 10px; border-radius: 8px; border: 1px solid var(--b3-theme-surface-light); background: var(--b3-theme-surface); color: var(--b3-theme-on-background); cursor:pointer;';
-                const ok = document.createElement('button');
-                ok.textContent = __tt("timer.split");
-                ok.style.cssText = 'padding: 8px 10px; border-radius: 8px; border: 1px solid var(--b3-theme-primary); background: var(--b3-theme-primary); color: white; cursor:pointer;';
-                const close = () => { try { dialog.remove(); backdrop.remove(); } catch (e) {} };
-                cancel.onclick = close;
-                backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
-
-                ok.onclick = async () => {
-                    try {
-                        const sp = new Date(splitInput.value);
-                        const splitMs = sp?.getTime?.();
-                        if (!Number.isFinite(splitMs) || splitMs <= startD.getTime() || splitMs >= endD.getTime()) {
-                            showToastDialog(__tt("timer.notice"), __tt("timer.theSplitPointIsOutsideTheRecordSTime"), 'info');
-                            return;
-                        }
-                        let splitRecords = null;
-                        let validationMessage = '';
-                        const success = await mutateHistoryRecords(yearRecords => {
-                            const idx = findRecordIndex(yearRecords, record);
-                            if (idx < 0) {
-                                validationMessage = __tt("timer.recordNotFoundItMayHaveBeenRefreshed");
-                                return false;
-                            }
-                            const original = yearRecords[idx];
-                            const origStartMs = toDateSafe(original?.start)?.getTime?.() || 0;
-                            const origEndMs = toDateSafe(original?.end)?.getTime?.() || 0;
-                            if (!Number.isFinite(origStartMs) || !Number.isFinite(origEndMs) || origEndMs <= origStartMs) {
-                                validationMessage = __tt("timer.invalidRecordTime");
-                                return false;
-                            }
-                            if (formatDateKey(new Date(origStartMs)) !== formatDateKey(new Date(origEndMs))) {
-                                validationMessage = __tt("timer.recordsSpanningMultipleDaysCannotBeSplitYet");
-                                return false;
-                            }
-                            const recA = { ...original };
-                            const recB = { ...original };
-                            const aEndD = new Date(splitMs);
-                            const bEndD = new Date(origEndMs);
-                            updateHistoryRecordTimeFields(recA, new Date(origStartMs), aEndD);
-                            updateHistoryRecordTimeFields(recB, new Date(splitMs), bEndD);
-                            recB.recordId = `${String(original.recordId || 'record')}:split`;
-                            if (recA.mode === 'countdown') {
-                                if (recA.plannedDuration != null) recB.plannedDuration = 0;
-                                if (recA.distractionCount != null) recA.distractionCount = 0;
-                            }
-                            yearRecords.splice(idx, 1, recA, recB);
-                            splitRecords = [recA, recB];
-                            return true;
-                        }, { record });
-                        if (validationMessage) {
-                            showToastDialog(__tt("timer.notice"), validationMessage, 'info');
-                            close();
-                            return;
-                        }
-                        if (success) {
-                            markTimelineHistoryDirty();
-                            const recordIndex = findRecordIndex(records, record);
-                            if (recordIndex >= 0 && splitRecords) records.splice(recordIndex, 1, ...splitRecords);
-                            rebuildHistoryState(records);
-                            try { updatePageButtons(); } catch (e) {}
-                            close();
-                            showPage(historyState?.currentPage || selectedDate);
-                        } else {
-                            showToastDialog(__tt("timer.notice"), __tt("timer.savefailed"), 'error');
-                        }
-                    } catch (err) {
-                        Logger.warn('历史记录拆分失败:', err);
-                        showToastDialog(__tt("timer.notice"), getHistoryMutationErrorMessage(err), 'error');
-                    }
-                };
-
-                footer.appendChild(cancel);
-                footer.appendChild(ok);
-                dialog.appendChild(footer);
-
-                document.body.appendChild(backdrop);
-                document.body.appendChild(dialog);
-            } catch (e) {}
+                save.disabled = true;
+                try {
+                    const saved = await createEditorRecordAtMinute(from, to, Number(routine.value));
+                    if (saved) {
+                        timelineScroll.scrollTop = Math.max(0, from - 80);
+                        close();
+                    } else error.textContent = __tt('history.busy');
+                } catch (err) {
+                    error.textContent = getHistoryMutationErrorMessage(err);
+                } finally { save.disabled = false; }
+            };
+            dialog.onclose = () => dialog.remove();
+            dialog.append(form);
+            container.append(dialog);
+            dialog.showModal();
         };
+
+        const overlaps = (list, startMs, endMs, skipIndex = -1) => list.some((record, index) => {
+            if (index === skipIndex || record.mode === 'lumina-note') return false;
+            const from = toDateSafe(record.start)?.getTime();
+            const to = toDateSafe(record.end)?.getTime();
+            return to > from && from < endMs && to > startMs;
+        });
 
         const getEditorSegColor = (record) => {
             try {
@@ -25374,14 +23601,7 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         const getEditorSegLabel = (record) => {
             try {
-                const mode = String(record?.mode || '');
-                const modeText = mode === 'countdown'
-                    ? __tt("timer.pomodoro3")
-                    : (mode === 'stopwatch'
-                        ? __tt("timer.focusstopwatch2")
-                        : (mode === 'break' || mode === 'stopwatch-break'
-                            ? __tt("timer.rest2")
-                            : (mode === 'idle' ? __tt("timer.empty") : __tt("timer.record"))));
+                const modeText = historyModeName(record?.mode);
                 const name = getRecordDisplayTaskName(record, routineButtons);
                 return name ? `${modeText} / ${name}` : modeText;
             } catch (e) {
@@ -25391,9 +23611,9 @@ function calculateWeeklyStats(dailyStatsArray) {
 
         const renderEditorTimeline = () => {
             if (!timeline) return;
+            count.textContent = __tt('timer.daySummaryRecordCount', { count: slices.length });
             timeline.innerHTML = '';
             timeCol.innerHTML = '';
-            const segPad = isMobile ? 6 : 8;
             for (let h = 0; h <= 24; h++) {
                 const label = document.createElement('div');
                 label.className = 'tdh-editor-hour-label';
@@ -25403,7 +23623,7 @@ function calculateWeeklyStats(dailyStatsArray) {
                 if (h < 24) {
                     const line = document.createElement('div');
                     line.className = 'tdh-editor-hour-line';
-                    line.style.cssText = `position: absolute; left: 0; right: 0; top: ${h * 60}px; height: 1px; background: rgba(0,0,0,0.10); pointer-events: none;`;
+                    line.style.top = (h * 60) + 'px';
                     timeline.appendChild(line);
                 }
             }
@@ -25415,19 +23635,9 @@ function calculateWeeklyStats(dailyStatsArray) {
                 const seg = document.createElement('div');
                 seg.className = 'tdh-editor-seg';
                 seg.dataset.mode = String(s.record?.mode || '');
-                seg.style.cssText = `
-                    position: absolute;
-                    left: ${segPad}px;
-                    right: ${segPad}px;
-                    top: ${startMin}px;
-                    height: ${height}px;
-                    background: ${getEditorSegColor(s.record)};
-                    opacity: ${s.record?.mode === 'idle' ? 0.45 : 0.85};
-                    border-radius: 6px;
-                    box-shadow: 0 1px 2px rgba(0,0,0,0.18);
-                    cursor: grab;
-                    user-select: none;
-                `;
+                seg.style.top = startMin + 'px';
+                seg.style.height = height + 'px';
+                seg.style.setProperty('--tone', getEditorSegColor(s.record));
                 const handleTop = document.createElement('div');
                 handleTop.className = 'tdh-editor-handle';
                 handleTop.dataset.handle = 'start';
@@ -25445,22 +23655,6 @@ function calculateWeeklyStats(dailyStatsArray) {
                     const timeText = `${fmtHHMM(s.sliceStartMs)}-${(s.sliceEndMin >= 1440 ? '24:00' : fmtHHMM(s.sliceEndMs))}`;
                     label.textContent = `${timeText} ${getEditorSegLabel(s.record)}`;
                     label.dataset.role = 'label';
-                    label.style.cssText = `
-                        position: absolute;
-                        left: 50%;
-                        top: 9px;
-                        transform: translateX(-50%);
-                        font-size: 11px;
-                        font-weight: 600;
-                        line-height: 1.1;
-                        max-width: calc(100% - 20px);
-                        white-space: nowrap;
-                        overflow: hidden;
-                        text-overflow: ellipsis;
-                        color: #fff;
-                        text-shadow: 0 1px 2px rgba(0,0,0,0.55);
-                        pointer-events: none;
-                    `;
                     seg.appendChild(label);
                 }
 
@@ -25472,8 +23666,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             }
         };
 
-        const createEditorRecordAtMinute = async (startMinuteRaw) => {
-            const sel = Number(historyState?.editorSelectedRoutineIndex);
+        const createEditorRecordAtMinute = async (startMinuteRaw, exactEnd = null, sel = Number(historyState.editorSelectedRoutineIndex)) => {
             if (!Number.isFinite(sel)) {
                 showToast(__tt("timer.selectARoutineOrEmptyFirst"), 2000);
                 return;
@@ -25488,7 +23681,8 @@ function calculateWeeklyStats(dailyStatsArray) {
                 .filter(v => Number.isFinite(v) && v > startMin)
                 .reduce((min, v) => Math.min(min, v), Infinity);
             const endLimit = Number.isFinite(nextStart) ? nextStart : 1440;
-            const endMin = Math.max(startMin, Math.min(1440, Math.min(startMin + durationMin, endLimit)));
+            if (exactEnd !== null) durationMin = exactEnd - startMin;
+            const endMin = exactEnd ?? Math.min(1440, startMin + durationMin, endLimit);
             if (endMin - startMin < 1) {
                 showToast(__tt("timer.thereIsNotEnoughEmptyTimeHereToAdd"), 2000);
                 return;
@@ -25548,6 +23742,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             normalizeHistoryRecords([newRecord]);
 
             const success = await mutateHistoryRecords(yearRecords => {
+                if (overlaps(yearRecords, startMs, endMs) || overlaps(records, startMs, endMs)) return false;
                 yearRecords.push(newRecord);
                 return true;
             }, { record: newRecord });
@@ -25558,9 +23753,9 @@ function calculateWeeklyStats(dailyStatsArray) {
                 slices = getDaySlices(selectedDate);
                 try { renderEditorTimelineWithDrag(); } catch (e) {}
                 try { updatePageButtons(); } catch (e) {}
-            } else {
-                showToastDialog(__tt("timer.notice"), __tt("timer.savefailed"), 'error');
-            }
+                historyState.editorCursor = endMin;
+            } else if (exactEnd === null) showToast(__tt('history.busy'), 2000);
+            return success;
         };
 
         const getMinuteFromPointer = (clientY) => {
@@ -25594,7 +23789,7 @@ function calculateWeeklyStats(dailyStatsArray) {
             let committedRecord = null;
             const success = await mutateHistoryRecords(yearRecords => {
                 const idx = findRecordIndex(yearRecords, record);
-                if (idx < 0) return false;
+                if (idx < 0 || overlaps(yearRecords, startMs, endMs, idx)) return false;
                 updateHistoryRecordTimeFields(yearRecords[idx], ns, ne);
                 committedRecord = { ...yearRecords[idx] };
                 return true;
@@ -25989,7 +24184,7 @@ function calculateWeeklyStats(dailyStatsArray) {
                 const updateSegUI = () => {
                     const segEl = findSegEl();
                     if (!segEl) return;
-                    segEl.style.background = getEditorSegColor(record);
+                    segEl.style.setProperty('--tone', getEditorSegColor(record));
                     const labelEl = segEl.querySelector?.('[data-role="label"]') || null;
                     if (labelEl) {
                         const t = segEl.title ? segEl.title.replace(/\s/g, '') : `${toHHMM(record?.start)}-${toHHMM(record?.end)}`;
@@ -26056,6 +24251,7 @@ function calculateWeeklyStats(dailyStatsArray) {
                             const idx = findRecordIndex(yearRecords, record);
                             if (idx < 0) return false;
                             recordFound = true;
+                            if (overlaps(yearRecords, newStartMs, newEndMs, idx)) return false;
                             updateHistoryRecordTimeFields(yearRecords[idx], newStart, newEnd);
                             return true;
                         }, { record });
@@ -26335,7 +24531,7 @@ function calculateWeeklyStats(dailyStatsArray) {
                 }
                 historyState.editorUndo = {
                     dateKey: selectedDate,
-                    record: { start: record?.start, end: record?.end, mode: record?.mode, timestamp: record?.timestamp },
+                    record: { recordId: record.recordId, start: record?.start, end: record?.end, mode: record?.mode, timestamp: record?.timestamp },
                     prevStartMin,
                     prevEndMin
                 };
@@ -26530,7 +24726,13 @@ function calculateWeeklyStats(dailyStatsArray) {
                     try {
                         const u = historyState?.editorUndo;
                         if (!u || u.dateKey !== selectedDate) return;
-                        const ok = await persistRecordByMinutes(u.record, u.prevStartMin, u.prevEndMin);
+                        const current = records[findRecordIndex(records, u.record)];
+                        if (!current || current.start !== u.record.start || current.end !== u.record.end) {
+                            showToast(__tt('timer.recordNotFoundItMayHaveBeenRefreshed'), 2000);
+                            return;
+                        }
+                        const ok = await persistRecordByMinutes(current, u.prevStartMin, u.prevEndMin);
+                        if (!ok) showToast(__tt('history.busy'), 2000);
                         if (ok) {
                             historyState.editorUndo = null;
                             updateUndoButton();
@@ -26541,6 +24743,22 @@ function calculateWeeklyStats(dailyStatsArray) {
         } catch (e) {}
         updateUndoButton();
         renderEditorTimelineWithDrag();
+        const openRecord = historyState.editorOpenRecord;
+        const jump = historyState.editorJump ?? slices.find(s => s.record === openRecord)?.sliceStartMin;
+        historyState.editorOpenRecord = null;
+        historyState.editorJump = null;
+        if (jump != null) historyState.editorCursor = jump;
+        const savedTop = historyState.editorTimelineScrollTop;
+        requestAnimationFrame(() => {
+            if (!container.isConnected) return;
+            timelineScroll.scrollTop = jump != null ? Math.max(0, jump - 90) : savedTop ?? Math.max(0, (slices[0]?.sliceStartMin ?? 480) - 60);
+            if (openRecord) showEditorContextMenuForRecord(openRecord, window.innerWidth / 2 - 150, window.innerHeight / 2 - 200);
+        });
+        historyState.disposeEditor = () => {
+            if (dragState) stopDrag();
+            closeEditorContextMenu();
+            EventManager.removeByContext('history-editor-timeline');
+        };
     }
 
     function showDayPage(container, date, pageIndex) {
@@ -26550,180 +24768,100 @@ function calculateWeeklyStats(dailyStatsArray) {
         }
         const { filteredRecords } = historyState;
         
-        const headerContainer = document.createElement('div');
-        headerContainer.className = 'tdh-day-head';
-        headerContainer.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 12px;
-        `;
-        
-        const prevButton = document.createElement('button');
-        prevButton.type = 'button';
-        prevButton.id = 'tomy-tomato-prev-page-day';
-        prevButton.className = 'tdh-icon-btn tdh-day-arrow';
-        prevButton.innerHTML = '◀';
-        prevButton.style.cssText = `
-            width: 30px; height: 30px; border-radius: 50%; background: var(--b3-theme-surface);
-            color: var(--b3-theme-on-background); border: 1px solid var(--b3-theme-surface-light);
-            cursor: pointer; display: flex; align-items: center; justify-content: center;
-            font-size: 16px; opacity: 0.8; transition: all 0.2s; flex-shrink: 0;
-        `;
-        prevButton.onmouseenter = () => {
-            prevButton.style.opacity = '1';
-            prevButton.style.background = 'var(--b3-theme-surface-light)';
-        };
-        prevButton.onmouseleave = () => {
-            prevButton.style.opacity = '0.8';
-            prevButton.style.background = 'var(--b3-theme-surface)';
-        };
-        prevButton.onclick = () => navigateToPage(-1);
-        
-        const dateHeader = document.createElement('div');
-        dateHeader.className = 'tdh-day-date';
-        dateHeader.textContent = date;
-        dateHeader.style.cssText = `
-            font-weight: bold; font-size: 16px; color: var(--b3-theme-primary);
-            text-align: center; flex: 1; margin: 0 8px;
-        `;
-        
-        const nextButton = document.createElement('button');
-        nextButton.type = 'button';
-        nextButton.id = 'tomy-tomato-next-page-day';
-        nextButton.className = 'tdh-icon-btn tdh-day-arrow';
-        nextButton.innerHTML = '▶';
-        nextButton.style.cssText = `
-            width: 30px; height: 30px; border-radius: 50%; background: var(--b3-theme-surface);
-            color: var(--b3-theme-on-background); border: 1px solid var(--b3-theme-surface-light);
-            cursor: pointer; display: flex; align-items: center; justify-content: center;
-            font-size: 16px; opacity: 0.8; transition: all 0.2s; flex-shrink: 0;
-        `;
-        nextButton.onmouseenter = () => {
-            nextButton.style.opacity = '1';
-            nextButton.style.background = 'var(--b3-theme-surface-light)';
-        };
-        nextButton.onmouseleave = () => {
-            nextButton.style.opacity = '0.8';
-            nextButton.style.background = 'var(--b3-theme-surface)';
-        };
-        nextButton.onclick = () => navigateToPage(1);
-
-        const getDayStepTarget = (delta) => {
-            const targetDate = shiftHistoryDateKey(date, delta);
-            if (!targetDate) return null;
-            const todayKey = formatDateKey(new Date());
-            if (targetDate > todayKey) return null;
-            return targetDate;
-        };
-        const goDayStep = (delta) => {
-            const targetDate = getDayStepTarget(delta);
-            if (!targetDate) return;
-            showPage(getHistoryPageIdForDate(targetDate));
-        };
-        const newerTarget = getDayStepTarget(1);
-        const olderTarget = getDayStepTarget(-1);
-        prevButton.onclick = () => goDayStep(1);
-        nextButton.onclick = () => goDayStep(-1);
-        prevButton.disabled = !newerTarget;
-        nextButton.disabled = !olderTarget;
-        prevButton.style.display = 'flex';
-        nextButton.style.display = 'flex';
-        
-        headerContainer.appendChild(prevButton);
-        headerContainer.appendChild(dateHeader);
-        headerContainer.appendChild(nextButton);
-        container.appendChild(headerContainer);
-
-        const dateRecords = filteredRecords.filter(r => 
-            (getHistoryRecordDateKey(r) === date)
-        );
-        
+        const dateRecords = filteredRecords.filter(r => getHistoryRecordDateKey(r) === date);
         dateRecords.sort((a, b) => toDateSafe(a.end || a.start) - toDateSafe(b.end || b.start));
-
-        if (dateRecords.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'tdh-empty';
-            empty.textContent = __tt("timer.noSessionsOnThisDay");
-            empty.style.textAlign = 'center';
-            empty.style.opacity = '0.6';
-            empty.style.padding = '30px 0';
-            container.appendChild(empty);
-            return;
-        }
-
-        if (userSettings.groupByTimePeriod) {
-            displayGroupedRecordsForDay(container, dateRecords, date);
-        } else {
-            displaySimpleRecordsForDay(container, dateRecords, date);
-        }
-    }
-
-    function displayGroupedRecordsForDay(container, dateRecords, date) {
-        const periodOrder = getTimePeriodOrder();
-        const groupedByPeriod = {};
-        
-        periodOrder.forEach(period => {
-            groupedByPeriod[period] = [];
-        });
-        
-        dateRecords.forEach(record => {
-            const period = record.timePeriod || getTimePeriod(toDateSafe(record.end || record.start).getHours());
-            if (groupedByPeriod[period]) {
-                groupedByPeriod[period].push(record);
+        const subtitle = container.closest('.tdh-main').querySelector('.tdh-heading small');
+        subtitle.append(' · ' + __tt('timer.daySummaryRecordCount', { count: dateRecords.length }));
+        displayDailyDateStatistics(container, dateRecords, date);
+        const filter = historyElement('select');
+        filter.setAttribute('aria-label', __tt('timer.groupByTimeOfDay'));
+        filter.add(new Option(__tt('history.fullDay'), ''));
+        const periods = getTimePeriodOrder();
+        for (const period of periods) filter.add(new Option(getTimePeriodName(period), period));
+        const add = historyButton(__tt('history.add'), () => setHistoryEditing(true), 'plus', 'primary');
+        const rows = historyElement('div', 'records');
+        const periodOf = record => record.timePeriod || getTimePeriod(toDateSafe(record.end || record.start).getHours());
+        const render = () => {
+            rows.replaceChildren();
+            const visible = filter.value ? dateRecords.filter(r => periodOf(r) === filter.value) : dateRecords;
+            if (!visible.length) rows.append(historyElement('p', 'empty', __tt('timer.noSessionsOnThisDay')));
+            const append = record => rows.append(createHistoryItem(record, historyState.allRecords));
+            if (!userSettings.groupByTimePeriod) visible.forEach(append);
+            else {
+                for (const period of periods) {
+                    const group = visible.filter(record => periodOf(record) === period);
+                    if (!group.length) continue;
+                    const header = historyElement('div', 'period-head', getTimePeriodName(period));
+                    const focus = group.reduce((sum, r) => sum + (r.mode === 'countdown' || r.mode === 'stopwatch' ? Number(r.durationMin) || 0 : 0), 0);
+                    header.append(historyElement('small', '', __tt('timer.daySummaryRecordCount', { count: group.length }) + ' · ' + __tt('timer.focus') + ' ' + historyMinutes(focus)));
+                    rows.append(header);
+                    group.forEach(append);
+                }
+                visible.filter(record => !periods.includes(periodOf(record))).forEach(append);
             }
-        });
-
-        periodOrder.forEach(period => {
-            const periodRecords = groupedByPeriod[period];
-            if (periodRecords.length === 0) return;
-
-            const periodHeader = document.createElement('div');
-            periodHeader.className = 'tdh-period-head';
-            periodHeader.textContent = getTimePeriodName(period);
-            periodHeader.style.cssText = `
-                font-weight: bold; font-size: 15px; margin-top: 14px; margin-bottom: 6px;
-                padding-left: 6px; opacity: 0.9;
-            `;
-            container.appendChild(periodHeader);
-
-            periodRecords.sort((a, b) => toDateSafe(a.end || a.start) - toDateSafe(b.end || b.start));
-            periodRecords.forEach(record => {
-                const item = createHistoryItem(record, historyState.allRecords);
-                container.appendChild(item);
-            });
-        });
-
-        displayDailyDateStatistics(container, dateRecords, date);
+        };
+        filter.onchange = render;
+        container.append(historySection(__tt('history.records'), filter, add), rows);
+        render();
+        if (dateRecords.length) container.append(createDeleteDayButton(date));
     }
 
-    function displaySimpleRecordsForDay(container, dateRecords, date) {
-        dateRecords.sort((a, b) => toDateSafe(a.end || a.start) - toDateSafe(b.end || b.start));
-        
-        dateRecords.forEach(record => {
-            const item = createHistoryItem(record, historyState.allRecords);
-            container.appendChild(item);
-        });
-
-        displayDailyDateStatistics(container, dateRecords, date);
+    function historyModeName(mode) {
+        switch (mode) {
+            case 'break': return __tt('history.countdownBreak');
+            case 'stopwatch-break': return __tt('timer.stopwatchrest');
+            case 'stopwatch': return __tt('history.stopwatch');
+            case 'idle': return __tt('history.blank');
+            case 'lumina-note': return __tt('timer.textEntry');
+            default: return __tt('timer.pomodoro');
+        }
     }
 
-    function displayDailyDateStatistics(container, dateRecords, date) {
-        // 检测是否是移动端
-        const isMobile = isMobileDevice();
+    function historyDayTimeline(date, records) {
+        const block = historyElement('div', 'day-timeline');
+        const legend = historyElement('div', 'legend');
+        const track = historyElement('div', 'track');
+        const ticks = historyElement('div', 'ticks');
+        const slices = historyDaySlices(records, date);
+        const from = Math.min(7, Math.floor((slices[0]?.sliceStartMin ?? 420) / 60));
+        const until = slices.reduce((max, slice) => Math.max(max, Math.ceil(slice.sliceEndMin / 60)), 22);
+        const length = (until - from) * 60;
+        const seen = new Set();
+        for (const { record, sliceStartMin, sliceEndMin } of slices) {
+            const name = historyModeName(record.mode);
+            if (!seen.has(record.mode)) {
+                const label = historyElement('span', '', name);
+                label.dataset.mode = record.mode;
+                legend.append(label);
+                seen.add(record.mode);
+            }
+            const segment = historyButton(name, () => setHistoryEditing(true, sliceStartMin, record));
+            segment.replaceChildren();
+            segment.setAttribute('aria-label', name + ' · ' + historyMinutes(record.durationMin));
+            segment.dataset.mode = record.mode;
+            segment.title = (getRecordDisplayTaskName(record) || name) + ' · ' + historyMinutes(record.durationMin);
+            segment.style.left = (sliceStartMin - from * 60) * 100 / length + '%';
+            segment.style.width = (sliceEndMin - sliceStartMin) * 100 / length + '%';
+            track.append(segment);
+        }
+        track.onclick = e => {
+            if (e.target !== track) return;
+            const rect = track.getBoundingClientRect();
+            setHistoryEditing(true, from * 60 + (e.clientX - rect.left) * length / rect.width);
+        };
+        for (let i = 0; i <= 5; i++) {
+            const hour = Math.round(from + (until - from) * i / 5);
+            const tick = historyElement('small', '', String(hour).padStart(2, '0') + ':00');
+            tick.style.left = (hour - from) * 6000 / length + '%';
+            ticks.append(tick);
+        }
+        block.append(historySection(__tt('history.timeline'), legend), track, ticks);
+        return block;
+    }
 
-        // 添加删除当天记录按钮
-        const deleteBtn = document.createElement('button');
-        deleteBtn.className = 'tdh-btn tdh-btn-danger tdh-day-delete';
-        deleteBtn.innerHTML = __tt("timer.deleteThisDaySRecords");
-        deleteBtn.style.cssText = `
-            padding: ${isMobile ? '8px 12px' : '6px 12px'}; 
-            background: #F44336; color: white; border: none; border-radius: 4px; 
-            cursor: pointer; font-size: ${isMobile ? '13px' : '12px'}; 
-            margin-bottom: 12px; display: block; width: 100%;
-        `;
+    function createDeleteDayButton(date) {
+        const deleteBtn = historyButton(stripHistoryUiEmoji(__tt('timer.deleteThisDaySRecords')), null, 'trash', 'danger');
         deleteBtn.onclick = async () => {
-            const recordCount = dateRecords.length;
             
             // 🔧 v9.0 修复：移动端使用自定义对话框替代原生 confirm
             const confirmDelete = await new Promise((resolve) => {
@@ -26745,7 +24883,7 @@ function calculateWeeklyStats(dailyStatsArray) {
                 
                 confirmDialog.innerHTML = `
                     <div style="font-size: 16px; font-weight: bold; margin-bottom: 12px; color: var(--b3-theme-on-background);">${__tt("timer.confirmdelete")}</div>
-                    <div style="font-size: 14px; margin-bottom: 20px; color: var(--b3-theme-on-surface); line-height: 1.5;">${__tt("timer.deleteAllRecordsOn", { date: date, recordCount: recordCount })}<br>${__tt("timer.thisCannotBeUndone")}</div>
+                    <div style="font-size: 14px; margin-bottom: 20px; color: var(--b3-theme-on-surface); line-height: 1.5;">${__tt('history.deleteDate', { date })}<br>${__tt("timer.thisCannotBeUndone")}</div>
                     <div style="display: flex; gap: 10px; justify-content: flex-end;">
                         <button id="confirm-cancel-btn" style="padding: 8px 16px; background: var(--b3-theme-surface); color: var(--b3-theme-on-surface); border: 1px solid var(--b3-theme-surface-light); border-radius: 4px; cursor: pointer;">${__tt("timer.cancel")}</button>
                         <button id="confirm-delete-btn" style="padding: 8px 16px; background: #F44336; color: white; border: none; border-radius: 4px; cursor: pointer;">${__tt("timer.delete")}</button>
@@ -26799,14 +24937,8 @@ function calculateWeeklyStats(dailyStatsArray) {
                     document.body.appendChild(successToast);
                     setTimeout(() => successToast.remove(), 1000);
                     
-                    // 关闭当前历史对话框
-                    const dialog = document.getElementById('tomy-tomato-history-dialog');
-                    const backdrop = document.getElementById('tomy-tomato-history-backdrop');
-                    if (dialog) dialog.remove();
-                    if (backdrop) backdrop.remove();
-                    
-                    // 重新打开历史对话框（会重新加载数据）
-                    setTimeout(() => showHistoryDialog(), 1100);
+                    markTimelineHistoryDirty();
+                    await refreshHistoryDialogIfOpen();
                 } else {
                     const errorToast = document.createElement('div');
                     errorToast.style.cssText = `
@@ -26844,8 +24976,10 @@ function calculateWeeklyStats(dailyStatsArray) {
                 setTimeout(() => errorToast.remove(), 2000);
             }
         };
-        container.appendChild(deleteBtn);
+        return deleteBtn;
+    }
 
+    function displayDailyDateStatistics(container, dateRecords, date) {
         const dailyTomatoCount = dateRecords.filter(r => r.mode === 'countdown' && r.durationSec >= 60).length;
         const dailyStopwatchCount = dateRecords.filter(r => r.mode === 'stopwatch').length;
         const dailyBreakCount = dateRecords.filter(r => r.mode === 'break' || r.mode === 'stopwatch-break').length;
@@ -26866,165 +25000,36 @@ function calculateWeeklyStats(dailyStatsArray) {
             return sum + (Number.isFinite(n) && n > 0 ? n : 0);
         }, 0);
         
-        const formatDayDuration = (minutes) => {
-            const total = Math.max(0, Math.round(Number(minutes) || 0));
-            if (total < 60) return __tt('timer.minutes4', { roundedMinutes: total });
-            const hours = Math.floor(total / 60);
-            const mins = total % 60;
-            return mins > 0
-                ? __tt('timer.hM', { hours, mins })
-                : __tt('timer.h2', { value1: hours });
-        };
         const focusSessionCount = dailyTomatoCount + dailyStopwatchCount;
         const averageFocusSession = focusSessionCount > 0 ? dailyFocusTime / focusSessionCount : 0;
         const completionRate = dailyTomatoPlanned > 0 ? Math.round((dailyTomatoActual / dailyTomatoPlanned) * 100) : 0;
-        const rateColor = completionRate >= 100 ? 'var(--b3-card-success-color, #4CAF50)' : (completionRate >= 80 ? 'var(--b3-card-warning-color, #FF9800)' : 'var(--b3-theme-error, #F44336)');
-        const taskRecords = dateRecords.filter(r => r.taskBlockId && r.taskBlockName);
-        const uniqueTaskCount = new Set(taskRecords.map(r => r.taskBlockId)).size;
-
-        const dailyStats = document.createElement('div');
-        dailyStats.className = 'tdh-day-stats';
-
-        const statsHead = document.createElement('div');
-        statsHead.className = 'tdh-day-stats-head';
-        const statsTitle = document.createElement('div');
-        statsTitle.className = 'tdh-day-stats-title';
-        statsTitle.textContent = __tt('timer.daySummaryTitle');
-        const statsRecordCount = document.createElement('div');
-        statsRecordCount.className = 'tdh-day-stats-count';
-        statsRecordCount.textContent = __tt('timer.daySummaryRecordCount', { count: dateRecords.length });
-        statsHead.appendChild(statsTitle);
-        statsHead.appendChild(statsRecordCount);
-
-        const summary = document.createElement('div');
-        summary.className = 'tdh-day-summary';
-
-        const focusBlock = document.createElement('div');
-        focusBlock.className = 'tdh-day-focus';
-        const focusLabel = document.createElement('div');
-        focusLabel.className = 'tdh-day-focus-label';
-        focusLabel.textContent = __tt('timer.daySummaryFocus');
-        const focusValue = document.createElement('div');
-        focusValue.className = 'tdh-day-focus-value';
-        focusValue.textContent = formatDayDuration(dailyFocusTime);
-        focusBlock.appendChild(focusLabel);
-        focusBlock.appendChild(focusValue);
-        const focusMetaParts = [];
-        if (dailyTomatoCount > 0) focusMetaParts.push(__tt('timer.daySummaryTomatoCount', { count: dailyTomatoCount }));
-        if (dailyStopwatchCount > 0) focusMetaParts.push(__tt('timer.daySummaryStopwatchCount', { count: dailyStopwatchCount }));
-        if (focusMetaParts.length > 0) {
-            const focusMeta = document.createElement('div');
-            focusMeta.className = 'tdh-day-focus-meta';
-            focusMeta.textContent = focusMetaParts.join(' · ');
-            focusBlock.appendChild(focusMeta);
-        }
-        summary.appendChild(focusBlock);
-
-        const sideStats = document.createElement('div');
-        sideStats.className = 'tdh-day-side';
-        const mkSideStat = (labelText, valueText, metaText = '') => {
-            const cell = document.createElement('div');
-            cell.className = 'tdh-day-side-stat';
-            const label = document.createElement('div');
-            label.className = 'tdh-day-side-label';
-            label.textContent = labelText;
-            const value = document.createElement('div');
-            value.className = 'tdh-day-side-value';
-            value.textContent = valueText;
-            cell.appendChild(label);
-            cell.appendChild(value);
-            if (metaText) {
-                const meta = document.createElement('div');
-                meta.className = 'tdh-day-side-meta';
-                meta.textContent = metaText;
-                cell.appendChild(meta);
+        const tasks = new Map(dateRecords.filter(record => record.taskBlockId && record.taskBlockName).map(record => [record.taskBlockId, record.taskBlockName]));
+        container.append(historyMetrics([
+            ['clock', __tt('history.focus'), historyMinutes(dailyFocusTime), __tt('history.target', { value: historyMinutes(historyTarget()) })],
+            ['timer', __tt('timer.daySummarySessions'), __tt('timer.daySummarySessionCount', { count: focusSessionCount }),
+                __tt('timer.daySummaryTomatoCount', { count: dailyTomatoCount }) + ' · ' + __tt('timer.daySummaryStopwatchCount', { count: dailyStopwatchCount })],
+            ['coffee', __tt('history.break'), historyMinutes(dailyBreakActual), __tt('timer.daySummaryBreakCount', { count: dailyBreakCount })],
+            ['lightning', __tt('history.distract'), dailyDistractionCount, __tt('timer.averagePerSession') + ' ' + historyMinutes(averageFocusSession)],
+        ]));
+        const timeline = historyDayTimeline(date, dateRecords);
+        const details = historyElement('div', 'insights');
+        if (dailyTomatoCount) details.append(__tt('timer.daySummaryTomato') + ' · ' + __tt('timer.daySummaryActualPlanned', {
+            actual: historyMinutes(dailyTomatoActual), planned: historyMinutes(dailyTomatoPlanned),
+        }) + ' · ' + __tt('timer.daySummaryCompletion', { rate: completionRate }));
+        if (dailyStopwatchCount) details.append(historyElement('span', '', __tt('history.stopwatch') + ' ' + historyMinutes(dailyStopwatchActual)));
+        if (tasks.size) {
+            const links = historyElement('details');
+            links.append(historyElement('summary', '', __tt('timer.daySummaryTasks') + ' · ' + __tt('timer.daySummaryTaskCount', { count: tasks.size })));
+            for (const [id, name] of tasks) {
+                const link = historyElement('button', '', name);
+                link.className = 'tomato-task-link';
+                link.dataset.blockId = id;
+                links.append(link);
             }
-            return cell;
-        };
-        sideStats.appendChild(mkSideStat(
-            __tt('timer.daySummarySessions'),
-            String(focusSessionCount),
-            focusSessionCount > 0 ? `${__tt('timer.daySummaryAverage')} ${formatDayDuration(averageFocusSession)}` : ''
-        ));
-        sideStats.appendChild(mkSideStat(
-            __tt('timer.daySummaryBreak'),
-            formatDayDuration(dailyBreakActual),
-            dailyBreakCount > 0 ? __tt('timer.daySummaryBreakCount', { count: dailyBreakCount }) : ''
-        ));
-        sideStats.appendChild(mkSideStat(
-            __tt('timer.daySummaryDistractions'),
-            String(dailyDistractionCount)
-        ));
-        summary.appendChild(sideStats);
-
-        const details = document.createElement('div');
-        details.className = 'tdh-day-details';
-        const mkDetail = (labelText, valueText, metaContent = '') => {
-            const cell = document.createElement('div');
-            cell.className = 'tdh-day-detail';
-            const label = document.createElement('div');
-            label.className = 'tdh-day-detail-label';
-            label.textContent = labelText;
-            const value = document.createElement('div');
-            value.className = 'tdh-day-detail-value';
-            value.textContent = valueText;
-            cell.appendChild(label);
-            cell.appendChild(value);
-            if (metaContent) {
-                const meta = document.createElement('div');
-                meta.className = 'tdh-day-detail-meta';
-                if (typeof metaContent === 'string') meta.textContent = metaContent;
-                else meta.appendChild(metaContent);
-                cell.appendChild(meta);
-            }
-            return cell;
-        };
-
-        let detailCount = 0;
-        if (dailyTomatoCount > 0) {
-            const metaContent = document.createDocumentFragment();
-            metaContent.appendChild(document.createTextNode(__tt('timer.daySummaryActualPlanned', {
-                actual: formatDayDuration(dailyTomatoActual),
-                planned: formatDayDuration(dailyTomatoPlanned),
-            })));
-            metaContent.appendChild(document.createTextNode(' · '));
-            const rate = document.createElement('span');
-            rate.className = 'tdh-day-rate';
-            rate.style.color = rateColor;
-            rate.textContent = __tt('timer.daySummaryCompletion', { rate: completionRate });
-            metaContent.appendChild(rate);
-            details.appendChild(mkDetail(
-                __tt('timer.daySummaryTomato'),
-                __tt('timer.daySummarySessionCount', { count: dailyTomatoCount }),
-                metaContent
-            ));
-            detailCount += 1;
+            details.append(links);
         }
-        if (dailyStopwatchCount > 0) {
-            details.appendChild(mkDetail(
-                __tt('timer.daySummaryStopwatch'),
-                __tt('timer.daySummarySessionCount', { count: dailyStopwatchCount }),
-                __tt('timer.daySummaryTotal', { value: formatDayDuration(dailyStopwatchActual) })
-            ));
-            detailCount += 1;
-        }
-        if (uniqueTaskCount > 0) {
-            details.appendChild(mkDetail(
-                __tt('timer.daySummaryTasks'),
-                __tt('timer.daySummaryTaskCount', { count: uniqueTaskCount })
-            ));
-            detailCount += 1;
-        }
-
-        dailyStats.appendChild(statsHead);
-        dailyStats.appendChild(summary);
-        if (detailCount > 0) dailyStats.appendChild(details);
-        const dayHeader = container.querySelector(':scope > .tdh-day-head');
-        if (dayHeader && dayHeader.parentNode === container) {
-            container.insertBefore(dailyStats, dayHeader.nextSibling);
-        } else {
-            container.appendChild(dailyStats);
-        }
+        timeline.append(details);
+        container.append(timeline);
     }
 
     function createHistoryItem(record, allRecords = []) {
@@ -27032,16 +25037,6 @@ function calculateWeeklyStats(dailyStatsArray) {
         const item = document.createElement('div');
         item.className = 'tdh-record';
         item.dataset.mode = String(record.mode || '');
-        item.style.cssText = `
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 8px 10px;
-            margin: 4px 0;
-            border-bottom: 1px solid var(--b3-theme-surface-light);
-            border-radius: 5px;
-            box-shadow: 0 1px 2px rgba(0,0,0,0.05);
-        `;
         
         const modeIcon = record.mode === 'countdown' ? getTimerUiIconSvg('tomato') :
                          record.mode === 'break' ? getTimerUiIconSvg('coffee') : 
@@ -27092,16 +25087,9 @@ function calculateWeeklyStats(dailyStatsArray) {
         const taskIcon = getTimerUiIconSvg('association');
         const taskBlockText = displayTaskName
             ? (record.taskBlockId
-                ? `<span class="tomato-task-link tdh-record-task" data-block-id="${record.taskBlockId}" style="
-                    font-size: 11px; margin-top: 2px; color: var(--b3-theme-primary);
-                    cursor: pointer; display: inline-flex; align-items: center; gap: 3px;
-                ">${taskIcon} ${displayTaskName}</span>`
-                : `<span class="tdh-record-task" style="
-                    font-size: 11px; margin-top: 2px; color: var(--b3-theme-on-surface-light);
-                    display: inline-flex; align-items: center; gap: 3px;
-                ">${taskIcon} ${displayTaskName}</span>`)
+                ? `<span class="tomato-task-link tdh-record-task" data-block-id="${escapeHtml(record.taskBlockId)}">${taskIcon} ${escapeHtml(displayTaskName)}</span>`
+                : `<span class="tdh-record-task">${taskIcon} ${escapeHtml(displayTaskName)}</span>`)
             : '';
-        
         // 合并相同任务时间（只统计当天）
         let mergedDurationText = '';
         if (record.taskBlockId && record.taskBlockName && allRecords.length > 0) {
@@ -27149,30 +25137,14 @@ function calculateWeeklyStats(dailyStatsArray) {
             }).join('')}</div>`
             : '';
         
-        const leftContent = document.createElement('div');
-        leftContent.className = 'tdh-record-main';
-        leftContent.style.cssText = `flex: 1; min-width: 0;`;
-        leftContent.innerHTML = `
-            <div class="tdh-record-head" style="display: flex; align-items: center; gap: 8px;">
-                <strong class="tdh-record-icon">${modeIcon}</strong>
-                <span class="tdh-record-time" style="white-space: nowrap;">${formatShortTime(startDate)} - ${formatShortTime(endDate)}</span>
-                ${timePeriodText ? `<small class="tdh-record-period" style="opacity:0.7; white-space: nowrap;">${timePeriodText}</small>` : ''}
-            </div>
-            ${taskBlockText}
-            ${mergedDurationText}
-            ${luminaRecordsHtml}
-        `;
-        
-        const rightContent = document.createElement('div');
-        rightContent.className = 'tdh-record-side';
-        rightContent.style.cssText = `
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            margin-left: auto;
-            flex-shrink: 0;
-        `;
-        
+        const time = historyElement('span', 'record-time', formatShortTime(startDate) + ' - ' + formatShortTime(endDate) + timePeriodText);
+        const badge = historyElement('span', 'record-icon');
+        badge.innerHTML = modeIcon;
+        const leftContent = historyElement('div', 'record-main');
+        leftContent.innerHTML = taskBlockText + mergedDurationText + luminaRecordsHtml;
+        if (!displayTaskName) leftContent.prepend(historyElement('strong', '', historyModeName(record.mode)));
+        const rightContent = historyElement('div', 'record-side');
+        item.append(time, badge, leftContent, historyElement('span', 'kind', historyModeName(record.mode)));
         const distractionCount = Number(record?.distractionCount ?? record?.distractions ?? 0);
         const distractionText = (record.mode === 'countdown' || record.mode === 'stopwatch') && Number.isFinite(distractionCount) && distractionCount > 0
             ? `<div class="tdh-record-distraction" style="font-size: 11px; margin-top: 2px; opacity: 0.8;">${getTimerUiIconSvg('distraction')} ${distractionCount}</div>`
@@ -27180,43 +25152,9 @@ function calculateWeeklyStats(dailyStatsArray) {
         
         const timerInfo = document.createElement('div');
         timerInfo.className = 'tdh-record-duration';
-        timerInfo.style.cssText = `
-            text-align: right;
-            padding-right: 8px;
-            min-width: 80px;
-        `;
-        timerInfo.innerHTML = `
-            ${resetText}<span style="font-weight:bold; color:var(--b3-theme-primary);">${durationText}${plannedText}</span>
-            ${distractionText}
-        `;
-        
-        const deleteBtn = document.createElement('button');
-        deleteBtn.type = 'button';
-        deleteBtn.className = 'tdh-record-delete';
-        deleteBtn.innerHTML = '×';
-        deleteBtn.title = __tt("timer.deleteRecord");
-        deleteBtn.setAttribute('aria-label', __tt("timer.deleteRecord"));
-        deleteBtn.style.cssText = `
-            background: transparent;
-            border: 1px solid var(--b3-theme-surface-light);
-            border-radius: 3px;
-            color: var(--b3-theme-error);
-            cursor: pointer;
-            font-size: 12px;
-            padding: 2px 6px;
-            opacity: 0.7;
-            transition: opacity 0.2s;
-            flex-shrink: 0;
-        `;
-        
-        deleteBtn.onmouseenter = () => {
-            deleteBtn.style.opacity = '1';
-            deleteBtn.style.backgroundColor = 'rgba(244, 67, 54, 0.1)';
-        };
-        deleteBtn.onmouseleave = () => {
-            deleteBtn.style.opacity = '0.7';
-            deleteBtn.style.backgroundColor = 'transparent';
-        };
+        timerInfo.innerHTML = `${resetText}<strong>${durationText}</strong>${plannedText ? '<small>' + plannedText + '</small>' : ''}${distractionText}`;
+        const deleteBtn = historyButton(__tt('timer.deleteRecord'), null, 'trash', 'icon');
+        deleteBtn.classList.add('tdh-record-delete');
 
         // 移动端使用触摸事件直接删除，桌面端使用点击事件
         const isMobile = isMobileDevice();
@@ -27267,12 +25205,12 @@ function calculateWeeklyStats(dailyStatsArray) {
             deleteBtn.onclick = deleteHandler;
         }
         
-        rightContent.appendChild(timerInfo);
-        rightContent.appendChild(deleteBtn);
-        
-        item.appendChild(leftContent);
-        item.appendChild(rightContent);
-        
+        rightContent.append(timerInfo);
+        if (record.mode !== 'lumina-note') {
+            rightContent.append(historyButton(__tt('history.edit'), () => setHistoryEditing(true, null, record), 'pencil-simple', 'icon'));
+        }
+        rightContent.append(deleteBtn);
+        item.append(rightContent);
         return item;
     }
 
@@ -27854,6 +25792,7 @@ function calculateWeeklyStats(dailyStatsArray) {
     }
 
     function getDesktopFloatWindowTopPadding() {
+        if (isDesktopFloatWindowCircularTimerStyleEnabled()) return 0;
         return getDesktopFloatWindowConfiguredTopPadding();
     }
 
@@ -27862,12 +25801,12 @@ function calculateWeeklyStats(dailyStatsArray) {
     }
 
     function getDesktopFloatWindowCollapsedHeight() {
-        if (isDesktopFloatWindowCircularTimerStyleEnabled()) return Math.max(DESKTOP_FLOAT_WINDOW_CIRCULAR_SIZE, DESKTOP_FLOAT_WINDOW_CIRCULAR_SIZE + getDesktopFloatWindowHeightOffset());
+        if (isDesktopFloatWindowCircularTimerStyleEnabled()) return DESKTOP_FLOAT_WINDOW_CIRCULAR_SIZE;
         return Math.max(40, DESKTOP_FLOAT_WINDOW_HEIGHT_COLLAPSED + getDesktopFloatWindowHeightOffset());
     }
 
     function getDesktopFloatWindowExpandedHeight() {
-        if (isDesktopFloatWindowCircularTimerStyleEnabled()) return Math.max(DESKTOP_FLOAT_WINDOW_CIRCULAR_SIZE, DESKTOP_FLOAT_WINDOW_CIRCULAR_SIZE + getDesktopFloatWindowHeightOffset());
+        if (isDesktopFloatWindowCircularTimerStyleEnabled()) return DESKTOP_FLOAT_WINDOW_CIRCULAR_SIZE;
         return Math.max(64, DESKTOP_FLOAT_WINDOW_HEIGHT_EXPANDED + getDesktopFloatWindowHeightOffset());
     }
 
@@ -30810,21 +28749,26 @@ window.__setTomatoFloatState = function (payload) {
 
             /* ===== 外观设置页面样式 ===== */
             .tomato-theme-cards {
-                display: flex;
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
                 gap: 12px;
-                flex-wrap: wrap;
-                margin-top: 10px;
+                margin: 10px 0 16px;
+            }
+
+            @media (max-width: 850px) {
+                .tomato-theme-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             }
 
             .tomato-theme-card {
-                flex: 1;
-                min-width: 100px;
-                max-width: 140px;
-                border: 2px solid var(--b3-theme-surfaceVariant, #e0e0e0);
+                min-width: 0;
+                text-align: start;
+                display: flex;
+                flex-direction: column;
+                border: 2px solid var(--b3-border-color, var(--b3-theme-surface-light));
                 border-radius: 8px;
                 padding: 10px;
                 cursor: pointer;
-                transition: all 0.3s ease;
+                transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
                 background: var(--b3-theme-background, #fff);
             }
 
@@ -30835,7 +28779,7 @@ window.__setTomatoFloatState = function (payload) {
 
             .tomato-theme-card--active {
                 border-color: var(--b3-theme-primary, #1E88E5);
-                box-shadow: 0 0 0 3px rgba(30, 136, 229, 0.2);
+                box-shadow: 0 0 0 3px var(--b3-theme-primary-lightest, transparent);
             }
 
             .tomato-theme-preview {
@@ -30853,12 +28797,12 @@ window.__setTomatoFloatState = function (payload) {
             .tomato-theme-name {
                 font-weight: bold;
                 font-size: 13px;
-                color: var(--b3-theme-onSurface, #333);
+                color: var(--b3-theme-on-background);
             }
 
             .tomato-theme-desc {
                 font-size: 11px;
-                color: var(--b3-theme-onSurfaceVariant, #666);
+                color: var(--b3-theme-on-surface);
             }
 
             .tomato-preview-container {
@@ -30964,6 +28908,8 @@ window.__setTomatoFloatState = function (payload) {
                 bottom: 0;
                 left: 0;
                 width: 200%;
+                /* 保持渐变和位移坐标不变，只合成亮带，保留 1px 透明采样边缘。 */
+                clip-path: inset(0 max(0px, 50% - var(--shimmer-width, 10%) - 1px));
                 background-image: linear-gradient(
                     90deg,
                     transparent 0%,
@@ -36638,7 +34584,7 @@ window.__setTomatoFloatState = function (payload) {
                 audio.currentTime = 0;
                 
                 // 确保音量设置正确
-                audio.volume = audioSettings.volume || 0.8;
+                audio.volume = audioSettings.volume ?? 0.8;
                 Logger.info(`🔊 音量设置为: ${audio.volume}`);
                 
                 const playPromise = audio.play();
@@ -36808,168 +34754,183 @@ window.__setTomatoFloatState = function (payload) {
         cleanupBackgroundAudioResources();
     }
 
-    /**
-     * 显示设置对话框（带分页）
-     */
-    function showSettingsDialog() {
-        // 确保配置已加载
-        if (!audioSettings) {
-            audioSettings = ensureAudioSettingsDefaults();
+    function settingsElement(tag, className, text) {
+        const el = document.createElement(tag);
+        if (className) el.className = 'tcs-' + className;
+        if (text != null) el.textContent = text;
+        if (tag === 'button') el.type = 'button';
+        return el;
+    }
+
+    function settingsSwitch(checked, label) {
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.className = 'b3-switch';
+        input.checked = !!checked;
+        if (label) input.setAttribute('aria-label', label);
+        return input;
+    }
+
+    function createSettingsNav(nav, items, key, onSelect) {
+        const buttons = new Map();
+        const select = (id, focus = false) => {
+            const active = buttons.get(id);
+            for (const button of buttons.values()) button.setAttribute('aria-pressed', String(button === active));
+            onSelect(id);
+            if (focus) active.focus({ preventScroll: true });
+            active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        };
+        for (const [id, label, icon] of items) {
+            const button = settingsElement('button', 'tab');
+            button.dataset[key] = id;
+            if (icon) button.innerHTML = HISTORY_ICONS[icon] || getTimerUiIconSvg(icon);
+            button.appendChild(document.createTextNode(label));
+            button.onclick = () => select(id);
+            buttons.set(id, button);
+            nav.appendChild(button);
         }
+        nav.onkeydown = (event) => {
+            const ids = [...buttons.keys()];
+            const index = ids.indexOf(event.target.dataset[key]);
+            const vertical = getComputedStyle(nav).flexDirection === 'column';
+            const step = event.key === (vertical ? 'ArrowDown' : 'ArrowRight') ? 1
+                : event.key === (vertical ? 'ArrowUp' : 'ArrowLeft') ? -1 : 0;
+            if (!step || index < 0) return;
+            event.preventDefault();
+            select(ids[(index + step + ids.length) % ids.length], true);
+        };
+        return select;
+    }
+
+    function createSettingsSubnav(panel, title, sections, onSelect) {
+        const nav = settingsElement('nav', 'subnav');
+        nav.setAttribute('aria-label', title);
+        panel.prepend(nav);
+        for (const [key, , , section] of sections) {
+            section.dataset.section = key;
+            panel.appendChild(section);
+        }
+        const select = createSettingsNav(nav, sections, 'page', id => {
+            for (const [key, , , section] of sections) section.hidden = key !== id;
+            panel.scrollTop = 0;
+            onSelect?.(id);
+        });
+        select(sections[0][0]);
+        return select;
+    }
+
+    function showSettingsDialog(initialTab = 'main') {
+        const existing = document.getElementById('tomato-settings-dialog');
+        if (existing?.openCategory) {
+            existing.openCategory(initialTab);
+            return;
+        }
+        if (!audioSettings) audioSettings = ensureAudioSettingsDefaults();
         ensureTaskBlockTomatoTimeConfig();
-
-        // 清理可能存在的旧对话框
-        document.getElementById('tomato-settings-dialog')?.remove();
-        document.getElementById('tomato-settings-backdrop')?.remove();
-
-        const isMobile = isMobileDevice();
         ensureTomatoCommonStyles();
-
-        const backdrop = document.createElement('div');
-        backdrop.id = 'tomato-settings-backdrop';
-        backdrop.style.cssText = `
-            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-            background: rgba(0, 0, 0, 0.3); z-index: 2147483647;
-        `;
-
-        const dialog = document.createElement('div');
+        const previousFocus = document.activeElement;
+        const dialog = settingsElement('div', 'dialog');
         dialog.id = 'tomato-settings-dialog';
-        if (isMobile) {
-            dialog.style.cssText = `
-                position: fixed; left: 0; right: 0; bottom: 0;
-                background: var(--b3-theme-background); border-radius: 16px 16px 0 0;
-                box-shadow: 0 -4px 20px rgba(0,0,0,0.25); z-index: 2147483648;
-                padding: 0; width: 100%; max-height: 80vh;
-                display: flex; flex-direction: column; pointer-events: auto;
-                color: var(--b3-theme-on-background);
-                animation: tomatoSlideUp 0.3s ease;
-            `;
-        } else {
-            dialog.style.cssText = `
-                position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
-                background: var(--b3-theme-background); border: 1px solid var(--b3-theme-surface-light);
-                border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.25); z-index: 2147483648;
-                padding: 0; width: 90vw; max-width: 450px; max-height: 80vh;
-                display: flex; flex-direction: column; pointer-events: auto;
-                color: var(--b3-theme-on-background);
-            `;
-        }
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-label', __tt('plugin.pomodorosettings'));
+        const side = settingsElement('div', 'side');
+        const brand = settingsElement('strong', 'brand');
+        setTimerUiIcon(brand, 'tomato', __tt('plugin.pomodorosettings'));
+        const nav = settingsElement('nav', 'nav');
+        nav.setAttribute('aria-label', __tt('plugin.pomodorosettings'));
+        side.append(brand, nav);
+        const header = settingsElement('div', 'header');
+        const title = settingsElement('strong', 'title');
+        const closeButton = settingsElement('button', 'close');
+        setTimerUiIcon(closeButton, 'close');
+        closeButton.title = __tt('common.close');
+        closeButton.setAttribute('aria-label', closeButton.title);
+        header.append(title, closeButton);
+        const body = settingsElement('div', 'body');
+        const footer = settingsElement('div', 'footer');
+        const status = settingsElement('span', 'status');
+        status.setAttribute('role', 'status');
+        const apply = settingsElement('button', 'apply', __tt('center.apply'));
+        const close = settingsElement('button', 'secondary', __tt('common.close'));
+        footer.append(status, apply, close);
+        dialog.append(side, header, body, footer);
+        document.body.appendChild(dialog);
 
-        // 分页标签
-        const tabContainer = document.createElement('div');
-        tabContainer.style.cssText = `
-            display: flex; border-bottom: 1px solid var(--b3-theme-surface-light);
-            padding: 12px 16px 0 16px; overflow-x: auto; flex-shrink: 0;
-        `;
-
-        const createTab = (id, label, icon) => {
-            const tab = document.createElement('button');
-            tab.dataset.tab = id;
-            tab.innerHTML = `
-                <span style="font-size: 16px; line-height: 1;">${icon}</span>
-                <span style="font-size: 12px; line-height: 1.1; white-space: nowrap;">${label}</span>
-            `;
-            tab.style.cssText = `
-                flex: 1 0 auto; padding: 10px; background: transparent; border: none;
-                border-bottom: 2px solid transparent; cursor: pointer;
-                color: var(--b3-theme-on-surface);
-                transition: color 0.2s, border-bottom-color 0.2s;
-                transition: color 0.2s, border-bottom-color 0.2s;
-                display: flex; flex-direction: column; align-items: center; justify-content: center;
-                gap: 4px;
-            `;
-            return tab;
+        const categories = [
+            ['main', __tt('center.general'), 'gear-six', renderMainSettings],
+            ['timeline', __tt('center.timeline'), 'clock', renderTimelineSettings],
+            ['appearance', __tt('timer.appearance'), 'sliders-horizontal', renderAppearanceSettings],
+            ['audio', __tt('center.audio'), 'audio', renderAudioSettings],
+            ['sync', __tt('timer.sync'), 'arrow-counter-clockwise', renderSyncSettings],
+            ['taskblock', __tt('timer.taskBlocks'), 'association', renderTaskBlockSettings]
+        ];
+        const pages = new Map();
+        let current, timeline, cancelClose;
+        const updateFooter = () => {
+            const dirty = timeline?.isDirty();
+            nav.querySelector('[data-tab="timeline"]').classList.toggle('tcs-dirty', !!dirty);
+            apply.hidden = current !== 'timeline' && !dirty;
+            status.textContent = dirty ? __tt('center.pending') : current === 'timeline' ? __tt('center.immediate') : '';
         };
-
-        const mainTab = createTab('main', __tt("timer.general"), '⚙️');
-        const syncTab = createTab('sync', __tt("timer.sync"), '☁️');
-        const audioTab = createTab('audio', __tt("timer.audio"), '🔊');
-        const appearanceTab = createTab('appearance', __tt("timer.appearance"), '✨');
-        const taskBlockTab = createTab('taskblock', __tt("timer.taskBlocks"), '📋');
-
-        tabContainer.appendChild(mainTab);
-        tabContainer.appendChild(syncTab);
-        tabContainer.appendChild(audioTab);
-        tabContainer.appendChild(appearanceTab);
-        tabContainer.appendChild(taskBlockTab);
-        dialog.appendChild(tabContainer);
-
-        // 内容容器
-        const contentContainer = document.createElement('div');
-        contentContainer.style.cssText = `
-            flex: 1; overflow-y: auto; padding: 16px;
-        `;
-        dialog.appendChild(contentContainer);
-
-        // 关闭按钮
-        const closeBtn = document.createElement('button');
-        closeBtn.textContent = __tt("common.close");
-        closeBtn.style.cssText = `
-            padding: 12px; background: var(--b3-theme-surface-light);
-            border: none; border-radius: 0; cursor: pointer;
-            font-size: 14px; font-weight: normal;
-            border-top: 1px solid var(--b3-theme-surface-light);
-        `;
-        closeBtn.onclick = () => {
+        const select = createSettingsNav(nav, categories, 'tab', id => {
+            if (current === 'audio' && id !== current) stopBackgroundAudioPreview();
+            const [, label, , render] = categories.find(entry => entry[0] === id);
+            title.textContent = label;
+            current = id;
+            if (!pages.has(id)) {
+                const page = settingsElement('div', 'page');
+                page.dataset.panel = id;
+                body.appendChild(page);
+                pages.set(id, page);
+                if (id === 'timeline') timeline = render(page, apply, updateFooter);
+                else render(page);
+            }
+            for (const [key, page] of pages) page.hidden = key !== id;
+            updateFooter();
+        });
+        dialog.openCategory = id => {
+            cancelClose?.();
+            select(id, true);
+            if (id === 'timeline') timeline.select('basic');
+        };
+        const dismiss = dialog.dismiss = () => {
+            timeline?.dispose();
+            if (pages.has('audio')) stopBackgroundAudioPreview();
             dialog.remove();
-            backdrop.remove();
+            if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
         };
-        dialog.appendChild(closeBtn);
-
-        // 切换分页
-        const switchTab = (tabName) => {
-            // 更新标签样式
-            [mainTab, audioTab, taskBlockTab, syncTab, appearanceTab].forEach(tab => {
-                if (tab.dataset.tab === tabName) {
-                    tab.style.borderBottomColor = 'var(--b3-theme-primary)';
-                    tab.style.color = 'var(--b3-theme-primary)';
-                    tab.style.fontWeight = 'bold';
-                } else {
-                    tab.style.borderBottomColor = 'transparent';
-                    tab.style.color = 'var(--b3-theme-on-surface)';
-                    tab.style.fontWeight = 'normal';
-                }
-            });
-
-            // 清空内容
-            contentContainer.innerHTML = '';
-
-            if (tabName === 'main') {
-                renderMainSettings(contentContainer);
-            } else if (tabName === 'audio') {
-                renderAudioSettings(contentContainer);
-            } else if (tabName === 'taskblock') {
-                renderTaskBlockSettings(contentContainer);
-            } else if (tabName === 'appearance') {
-                renderAppearanceSettings(contentContainer);
-            } else {
-                renderSyncSettings(contentContainer);
+        const requestClose = () => {
+            if (cancelClose) return cancelClose();
+            if (apply.disabled) return;
+            if (!timeline?.isDirty()) return dismiss();
+            const prompt = settingsElement('div', 'footer');
+            const keep = settingsElement('button', 'secondary', __tt('center.keep'));
+            const discard = settingsElement('button', 'discard', __tt('center.discard'));
+            prompt.append(settingsElement('span', 'status', __tt('center.closeDraft')), keep, discard);
+            footer.replaceWith(prompt);
+            side.inert = body.inert = header.inert = true;
+            keep.onclick = cancelClose = () => {
+                cancelClose = null;
+                side.inert = body.inert = header.inert = false;
+                prompt.replaceWith(footer);
+                select('timeline', true);
+            };
+            discard.onclick = dismiss;
+            keep.focus();
+        };
+        closeButton.onclick = close.onclick = requestClose;
+        dialog.onkeydown = event => {
+            if (event.key === 'Escape') {
+                event.stopPropagation();
+                event.preventDefault();
+                requestClose();
             }
         };
-
-        // 默认显示主设置
-        mainTab.onclick = () => switchTab('main');
-        audioTab.onclick = () => switchTab('audio');
-        taskBlockTab.onclick = () => switchTab('taskblock');
-        appearanceTab.onclick = () => switchTab('appearance');
-        syncTab.onclick = () => switchTab('sync');
-        switchTab('main');
-
-        backdrop.appendChild(dialog);
-        document.body.appendChild(backdrop);
-
-        // 点击背景关闭
-        backdrop.onclick = (e) => {
-            if (e.target === backdrop) {
-                dialog.remove();
-                backdrop.remove();
-            }
-        };
+        dialog.openCategory(initialTab);
     }
 
     function renderLanguageSetting(container) {
-        const section = document.createElement('section');
-        section.style.cssText = 'padding:12px;margin-bottom:12px;background:var(--b3-theme-surface-light);border-radius:6px;';
+        const section = settingsElement('section', 'language');
         const label = document.createElement('label');
         label.htmlFor = 'tomato-ui-language';
         label.textContent = __tt('settings.uiLanguage');
@@ -37013,23 +34974,28 @@ window.__setTomatoFloatState = function (payload) {
 
     function renderMainSettings(container) {
         try { ensureUserSettings(); } catch (e) {}
-        renderLanguageSetting(container);
+        const timing = settingsElement('div', 'general');
+        const focus = settingsElement('div', 'general');
+        const desktop = settingsElement('div', 'general');
+        const mobile = settingsElement('div', 'general');
+        const system = settingsElement('div', 'general');
+        createSettingsSubnav(container, __tt('center.general'), [
+            ['timing', __tt('center.timing'), null, timing],
+            ['focus', __tt('center.focus'), null, focus],
+            ['desktop', __tt('center.desktop'), null, desktop],
+            ['mobile', __tt('center.mobile'), null, mobile],
+            ['system', __tt('center.system'), null, system]
+        ]);
+        renderLanguageSetting(system);
 
-        const makeSection = (title) => {
-            const section = document.createElement('div');
-            section.style.cssText = `
-                padding: 12px; background: var(--b3-theme-surface-light);
-                border-radius: 6px; margin-bottom: 12px;
-            `;
-            const label = document.createElement('div');
-            label.textContent = title;
-            label.style.cssText = 'font-size: 14px; margin-bottom: 8px; font-weight: 600;';
-            section.appendChild(label);
-            container.appendChild(section);
+        const makeSection = (parent, title) => {
+            const section = document.createElement('section');
+            section.appendChild(settingsElement('h3', 'heading', title));
+            parent.appendChild(section);
             return section;
         };
 
-        const durationsSection = makeSection(__tt("timer.pomodoroBreakDurationsMinutes"));
+        const durationsSection = makeSection(timing, __tt("timer.pomodoroBreakDurationsMinutes"));
         
         // 默认番茄时间输入框
         const defaultTimeContainer = document.createElement('div');
@@ -37106,31 +35072,22 @@ window.__setTomatoFloatState = function (payload) {
         };
         durationsSection.appendChild(breakInput);
 
-        const togglesSection = makeSection(__tt("timer.options"));
-        const mkToggleRow = (text, checked, onChange) => {
-            const row = document.createElement('div');
-            row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; padding: 10px 0;';
-            const label = document.createElement('span');
-            label.textContent = text;
-            label.style.cssText = 'font-size: 14px;';
-            const sw = document.createElement('input');
-            sw.type = 'checkbox';
-            sw.checked = !!checked;
-            sw.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const mkToggleRow = (text, parent, checked, onChange) => {
+            const row = settingsElement('label', 'general-toggle');
+            const sw = settingsSwitch(checked, text);
             sw.onchange = onChange;
-            row.appendChild(label);
-            row.appendChild(sw);
-            togglesSection.appendChild(row);
+            row.append(text, sw);
+            parent.appendChild(row);
             return sw;
         };
 
-        mkToggleRow(__tt("timer.debugModeWriteLogs"), isDebugMode(), async (e) => {
+        mkToggleRow(__tt("timer.debugModeWriteLogs"), system, isDebugMode(), async (e) => {
             userSettings.main.debugMode = e.target.checked;
             try { Logger.setDebugEnabled(isDebugMode()); } catch (e) {}
             await saveUserSettings();
         });
 
-        mkToggleRow(__tt("timer.thirdPartyFocusIntegration"), userSettings.main.enableFocusIntegration === true, async (e) => {
+        mkToggleRow(__tt("timer.thirdPartyFocusIntegration"), focus, userSettings.main.enableFocusIntegration === true, async (e) => {
             userSettings.main.enableFocusIntegration = e.target.checked === true;
             await saveUserSettings();
         });
@@ -37138,10 +35095,10 @@ window.__setTomatoFloatState = function (payload) {
             const hint = document.createElement('div');
             hint.textContent = __tt("timer.offByDefaultAllowOtherPluginsToStartOr");
             hint.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);margin:-2px 0 8px 0;line-height:1.35;';
-            togglesSection.appendChild(hint);
+            focus.appendChild(hint);
         }
 
-        mkToggleRow(__tt("timer.showDesktopStatusBarTimer"), isDesktopStatusBarTimerEnabled(), async (e) => {
+        mkToggleRow(__tt("timer.showDesktopStatusBarTimer"), desktop, isDesktopStatusBarTimerEnabled(), async (e) => {
             userSettings.main.showDesktopStatusBarTimer = e.target.checked;
             applyDesktopStatusBarTimerVisibility();
             await saveUserSettings();
@@ -37150,10 +35107,10 @@ window.__setTomatoFloatState = function (payload) {
             const hint = document.createElement('div');
             hint.textContent = __tt("timer.hideOnlyTheStatusBarComponentTheTimerTimeline");
             hint.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);margin:-2px 0 8px 0;line-height:1.35;';
-            togglesSection.appendChild(hint);
+            desktop.appendChild(hint);
         }
 
-        mkToggleRow(__tt("timer.placeBlockAndDocumentActionsUnderSiyuanSPlugins"), isNativePluginMenuEnabled(), async (e) => {
+        mkToggleRow(__tt("timer.placeBlockAndDocumentActionsUnderSiyuanSPlugins"), system, isNativePluginMenuEnabled(), async (e) => {
             userSettings.main.enableNativePluginMenu = e.target.checked;
             await saveUserSettings();
         });
@@ -37161,10 +35118,10 @@ window.__setTomatoFloatState = function (payload) {
             const hint = document.createElement('div');
             hint.textContent = __tt("timer.placePomodoroActionsInThePluginsSubmenuOfBlock");
             hint.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);margin:-2px 0 8px 0;line-height:1.35;';
-            togglesSection.appendChild(hint);
+            system.appendChild(hint);
         }
 
-        mkToggleRow(__tt("timer.enableMobileSupport"), isMobileSupportEnabled(), async (e) => {
+        mkToggleRow(__tt("timer.enableMobileSupport"), mobile, isMobileSupportEnabled(), async (e) => {
             userSettings.main.enableMobileSupport = e.target.checked;
             await saveUserSettings();
             try { Logger.setDebugEnabled(isDebugMode()); } catch (e) {}
@@ -37183,7 +35140,7 @@ window.__setTomatoFloatState = function (payload) {
             } catch (e) {}
         });
 
-        mkToggleRow(__tt("timer.showPomodoroButtonInMobileDocumentHeader"), userSettings?.main?.showMobileBreadcrumbButton !== false, async (e) => {
+        mkToggleRow(__tt("timer.showPomodoroButtonInMobileDocumentHeader"), mobile, userSettings?.main?.showMobileBreadcrumbButton !== false, async (e) => {
             userSettings.main.showMobileBreadcrumbButton = e.target.checked;
             await saveUserSettings();
             try {
@@ -37199,10 +35156,10 @@ window.__setTomatoFloatState = function (payload) {
             const hint = document.createElement('div');
             hint.textContent = __tt("timer.showAButtonInTheMobileDocumentHeaderTo");
             hint.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);margin:-2px 0 8px 0;line-height:1.35;';
-            togglesSection.appendChild(hint);
+            mobile.appendChild(hint);
         }
 
-        mkToggleRow(__tt("timer.automaticallyShowMobileFloatingTimerWhileTiming"), isMobileFloatBarAutoShowEnabled(), async (e) => {
+        mkToggleRow(__tt("timer.automaticallyShowMobileFloatingTimerWhileTiming"), mobile, isMobileFloatBarAutoShowEnabled(), async (e) => {
             userSettings.main.enableMobileFloatBarAutoShow = e.target.checked;
             await saveUserSettings();
             try {
@@ -37224,7 +35181,7 @@ window.__setTomatoFloatState = function (payload) {
             const hint = document.createElement('div');
             hint.textContent = __tt("timer.showTheFloatingTimerWhenStartingResumingOrSyncing");
             hint.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);margin:-2px 0 8px 0;line-height:1.35;';
-            togglesSection.appendChild(hint);
+            mobile.appendChild(hint);
         }
 
         {
@@ -37272,9 +35229,11 @@ window.__setTomatoFloatState = function (payload) {
             row.appendChild(label);
             row.appendChild(select);
             row.appendChild(hint);
-            togglesSection.appendChild(row);
+            desktop.appendChild(row);
         }
 
+        const squareWindowSettings = document.createElement('div');
+        squareWindowSettings.hidden = isDesktopFloatWindowCircularTimerStyleEnabled();
         {
             const row = document.createElement('div');
             row.style.cssText = 'padding: 10px 0;';
@@ -37282,6 +35241,7 @@ window.__setTomatoFloatState = function (payload) {
             label.textContent = __tt("timer.desktopFloatingTimerStyle");
             label.style.cssText = 'font-size: 13px; margin-bottom: 6px;';
             const select = document.createElement('select');
+            select.setAttribute('aria-label', label.textContent);
             select.style.cssText = `
                 width: 100%; box-sizing: border-box; padding: 8px; border-radius: 6px;
                 border: 1px solid var(--b3-border-color); font-size: 13px;
@@ -37296,12 +35256,12 @@ window.__setTomatoFloatState = function (payload) {
                 option.textContent = text;
                 select.appendChild(option);
             });
-            const appearance = userSettings.appearance || {};
-            select.value = normalizeTimerStyle(appearance.timerStyle);
+            select.value = getTimerStyle();
             select.onchange = async (e) => {
                 if (!userSettings.appearance || typeof userSettings.appearance !== 'object') userSettings.appearance = {};
                 userSettings.appearance.timerStyle = normalizeTimerStyle(e.target.value);
                 e.target.value = userSettings.appearance.timerStyle;
+                squareWindowSettings.hidden = isDesktopFloatWindowCircularTimerStyleEnabled();
                 await saveUserSettings();
                 try {
                     closeDesktopMinimizedFloatWindow();
@@ -37314,10 +35274,10 @@ window.__setTomatoFloatState = function (payload) {
             row.appendChild(label);
             row.appendChild(select);
             row.appendChild(hint);
-            togglesSection.appendChild(row);
+            desktop.appendChild(row);
         }
 
-        mkToggleRow(__tt("timer.showDesktopFloatingWindowWhenPausedOrOnA"), isDesktopMinimizedFloatWindowPausedOrBreakEnabled(), async (e) => {
+        mkToggleRow(__tt("timer.showDesktopFloatingWindowWhenPausedOrOnA"), desktop, isDesktopMinimizedFloatWindowPausedOrBreakEnabled(), async (e) => {
             userSettings.main.enableDesktopMinimizedFloatWindowPausedOrBreak = e.target.checked;
             await saveUserSettings();
             try { scheduleDesktopMinimizedFloatWindowSync('settings-desktop-float-paused-break-toggle'); } catch (err) {}
@@ -37326,7 +35286,7 @@ window.__setTomatoFloatState = function (payload) {
             const hint = document.createElement('div');
             hint.textContent = __tt("timer.whenOffShowTheDesktopFloatingWindowOnlyDuring");
             hint.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);margin:-2px 0 8px 0;line-height:1.35;';
-            togglesSection.appendChild(hint);
+            desktop.appendChild(hint);
         }
 
         {
@@ -37368,7 +35328,7 @@ window.__setTomatoFloatState = function (payload) {
             row.appendChild(label);
             row.appendChild(select);
             row.appendChild(hint);
-            togglesSection.appendChild(row);
+            desktop.appendChild(row);
         }
 
         {
@@ -37413,7 +35373,7 @@ window.__setTomatoFloatState = function (payload) {
             row.appendChild(input);
             row.appendChild(hint);
             updateLabel();
-            togglesSection.appendChild(row);
+            desktop.appendChild(row);
         }
 
         {
@@ -37423,6 +35383,7 @@ window.__setTomatoFloatState = function (payload) {
             label.textContent = __tt("timer.desktopFloatingWindowDefaultWidthPx");
             label.style.cssText = 'font-size: 13px; margin-bottom: 6px;';
             const input = document.createElement('input');
+            input.setAttribute('aria-label', label.textContent);
             input.type = 'number';
             input.min = String(MIN_DESKTOP_FLOAT_WINDOW_WIDTH);
             input.max = String(MAX_DESKTOP_FLOAT_WINDOW_WIDTH);
@@ -37449,7 +35410,7 @@ window.__setTomatoFloatState = function (payload) {
             row.appendChild(label);
             row.appendChild(input);
             row.appendChild(hint);
-            togglesSection.appendChild(row);
+            squareWindowSettings.appendChild(row);
         }
 
         {
@@ -37459,6 +35420,7 @@ window.__setTomatoFloatState = function (payload) {
             label.textContent = __tt("timer.desktopFloatingWindowTopPaddingPx");
             label.style.cssText = 'font-size: 13px; margin-bottom: 6px;';
             const input = document.createElement('input');
+            input.setAttribute('aria-label', label.textContent);
             input.type = 'number';
             input.min = String(MIN_DESKTOP_FLOAT_WINDOW_TOP_PADDING);
             input.max = String(MAX_DESKTOP_FLOAT_WINDOW_TOP_PADDING);
@@ -37485,10 +35447,11 @@ window.__setTomatoFloatState = function (payload) {
             row.appendChild(label);
             row.appendChild(input);
             row.appendChild(hint);
-            togglesSection.appendChild(row);
+            squareWindowSettings.appendChild(row);
         }
+        desktop.appendChild(squareWindowSettings);
 
-        mkToggleRow(__tt("timer.focusModeDimContentAroundTheHighlightedTaskOr"), userSettings?.main?.enableFocusMode !== false, async (e) => {
+        mkToggleRow(__tt("timer.focusModeDimContentAroundTheHighlightedTaskOr"), focus, userSettings?.main?.enableFocusMode !== false, async (e) => {
             userSettings.main.enableFocusMode = e.target.checked;
             await saveUserSettings();
             try {
@@ -37538,10 +35501,10 @@ window.__setTomatoFloatState = function (payload) {
             };
             row.appendChild(label);
             row.appendChild(input);
-            togglesSection.appendChild(row);
+            focus.appendChild(row);
         }
 
-        mkToggleRow(__tt("timer.extendThePomodoroWhenRecordingADistractionMinuteEach"), userSettings?.main?.extendTomatoOnDistraction !== false, async (e) => {
+        mkToggleRow(__tt("timer.extendThePomodoroWhenRecordingADistractionMinuteEach"), focus, userSettings?.main?.extendTomatoOnDistraction !== false, async (e) => {
             userSettings.main.extendTomatoOnDistraction = e.target.checked;
             await saveUserSettings();
         });
@@ -37570,9 +35533,9 @@ window.__setTomatoFloatState = function (payload) {
         };
         distractionToastContainer.appendChild(distractionToastLabel);
         distractionToastContainer.appendChild(distractionToastInput);
-        togglesSection.appendChild(distractionToastContainer);
+        focus.appendChild(distractionToastContainer);
 
-        mkToggleRow(__tt("timer.showHMmSsAfterMinutes"), userSettings?.main?.showHoursInTimerFormat === true, async (e) => {
+        mkToggleRow(__tt("timer.showHMmSsAfterMinutes"), timing, userSettings?.main?.showHoursInTimerFormat === true, async (e) => {
             userSettings.main.showHoursInTimerFormat = e.target.checked;
             await saveUserSettings();
             // 立即更新显示
@@ -37612,9 +35575,9 @@ window.__setTomatoFloatState = function (payload) {
         stopwatchLimitHint.style.cssText = 'font-size: 12px; color: var(--b3-theme-on-surface-light); margin-top: 6px; line-height: 1.4;';
         stopwatchLimitInput.setAttribute('aria-describedby', stopwatchLimitHint.id);
         stopwatchLimitContainer.appendChild(stopwatchLimitHint);
-        togglesSection.appendChild(stopwatchLimitContainer);
+        timing.appendChild(stopwatchLimitContainer);
 
-        const stopwatchHourlyReminderToggle = mkToggleRow(__tt("timer.hourlyStopwatchReminder"), isStopwatchHourlyReminderEnabled(), async (event) => {
+        const stopwatchHourlyReminderToggle = mkToggleRow(__tt("timer.hourlyStopwatchReminder"), timing, isStopwatchHourlyReminderEnabled(), async (event) => {
             userSettings.main.stopwatchHourlyReminderEnabled = event.target.checked;
             await saveUserSettings();
         });
@@ -37625,11 +35588,11 @@ window.__setTomatoFloatState = function (payload) {
             hint.textContent = __tt("timer.forDesktopFocusStopwatchesOnlyShowADesktopNotification");
             hint.style.cssText = 'font-size:12px;color:var(--b3-theme-on-surface-light);margin:-2px 0 8px 0;line-height:1.35;';
             stopwatchHourlyReminderToggle.setAttribute('aria-describedby', hint.id);
-            togglesSection.appendChild(hint);
+            timing.appendChild(hint);
         }
 
         // 导出 ICS 文件区域
-        const exportSection = makeSection(__tt("timer.dataexport"));
+        const exportSection = makeSection(system, __tt("timer.dataexport"));
         const exportBtnRow = document.createElement('div');
         exportBtnRow.style.cssText = 'display: flex; gap: 10px; padding: 10px 0;';
         
@@ -38068,10 +36031,7 @@ window.__setTomatoFloatState = function (payload) {
         const enableLabel = document.createElement('span');
         enableLabel.textContent = __tt("timer.enableNotificationSound");
         enableLabel.style.cssText = 'font-size: 14px;';
-        const enableSwitch = document.createElement('input');
-        enableSwitch.type = 'checkbox';
-        enableSwitch.checked = audioSettings.enabled;
-        enableSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const enableSwitch = settingsSwitch(audioSettings.enabled, enableLabel.textContent);
         enableSwitch.onchange = async (e) => {
             audioSettings.enabled = e.target.checked;
             await saveAudioSettings();
@@ -38123,10 +36083,7 @@ window.__setTomatoFloatState = function (payload) {
         const backgroundEnableLabel = document.createElement('span');
         backgroundEnableLabel.textContent = __tt("timer.enableBackgroundAudio");
         backgroundEnableLabel.style.cssText = 'font-size: 13px;';
-        const backgroundEnableSwitch = document.createElement('input');
-        backgroundEnableSwitch.type = 'checkbox';
-        backgroundEnableSwitch.checked = audioSettings.backgroundEnabled !== false;
-        backgroundEnableSwitch.style.cssText = 'width: 18px; height: 18px; cursor: pointer;';
+        const backgroundEnableSwitch = settingsSwitch(audioSettings.backgroundEnabled !== false, backgroundEnableLabel.textContent);
         backgroundEnableSwitch.onchange = async (e) => {
             audioSettings.backgroundEnabled = e.target.checked;
             await saveAudioSettings();
@@ -38325,7 +36282,7 @@ window.__setTomatoFloatState = function (payload) {
                         const objectUrl = URL.createObjectURL(blob);
 
                         const newAudio = new Audio(objectUrl);
-                        newAudio.volume = audioSettings?.volume || 0.8;
+                        newAudio.volume = audioSettings?.volume ?? 0.8;
                         newAudio.addEventListener('error', (e) => {
                             Logger.error('🍅 音频播放错误:', e);
                             workUploadStatus.textContent = __tt("timer.playbackFailed");
@@ -38525,7 +36482,7 @@ window.__setTomatoFloatState = function (payload) {
                         const objectUrl = URL.createObjectURL(blob);
 
                         const newAudio = new Audio(objectUrl);
-                        newAudio.volume = audioSettings?.volume || 0.8;
+                        newAudio.volume = audioSettings?.volume ?? 0.8;
                         newAudio.addEventListener('error', (e) => {
                             Logger.error('🍅 音频播放错误:', e);
                             breakUploadStatus.textContent = __tt("timer.playbackFailed");
@@ -38594,236 +36551,77 @@ window.__setTomatoFloatState = function (payload) {
      * 渲染任务块设置页面
      */
     function renderTaskBlockSettings(container) {
-        const taskBlockConfig = ensureTaskBlockTomatoTimeConfig();
-
-        // 启用开关
-        const enableContainer = document.createElement('div');
-        enableContainer.style.cssText = `
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 12px; background: var(--b3-theme-surface-light);
-            border-radius: 6px; margin-bottom: 12px;
-        `;
-        const enableLabel = document.createElement('span');
-        enableLabel.textContent = __tt("timer.accumulateFocusTimeOnTaskBlocks");
-        enableLabel.style.cssText = 'font-size: 14px;';
-        const enableSwitch = document.createElement('input');
-        enableSwitch.type = 'checkbox';
-        enableSwitch.checked = taskBlockConfig.enabled !== false;
-        enableSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
-        enableSwitch.onchange = async (e) => {
-            taskBlockConfig.enabled = e.target.checked;
-            userSettings.taskBlockTomatoTime = taskBlockConfig;
-            await saveUserSettings();
+        const config = ensureTaskBlockTomatoTimeConfig();
+        const saveTaskSettings = async () => {
+            if (!await saveUserSettings()) showToast(__tt("timer.siyuanApiSaveFailed"), 3000);
         };
-        enableContainer.appendChild(enableLabel);
-        enableContainer.appendChild(enableSwitch);
-        container.appendChild(enableContainer);
 
-        // 小时格式开关
-        const hourEnableContainer = document.createElement('div');
-        hourEnableContainer.style.cssText = `
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 12px; background: var(--b3-theme-surface-light);
-            border-radius: 6px; margin-bottom: 12px;
-        `;
-        const hourEnableLabel = document.createElement('span');
-        hourEnableLabel.textContent = __tt("timer.enableHoursFormat");
-        hourEnableLabel.style.cssText = 'font-size: 14px;';
-        const hourEnableSwitch = document.createElement('input');
-        hourEnableSwitch.type = 'checkbox';
-        hourEnableSwitch.checked = taskBlockConfig.enableHourAttr !== false;
-        hourEnableSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
-        hourEnableSwitch.onchange = async (e) => {
-            taskBlockConfig.enableHourAttr = e.target.checked;
-            userSettings.taskBlockTomatoTime = taskBlockConfig;
-            await saveUserSettings();
-            showSettingsDialog();
+        const addSwitch = (key, title, field = null) => {
+            const row = document.createElement('label');
+            row.style.cssText = `
+                display: flex; align-items: center; justify-content: space-between;
+                padding: 12px; background: var(--b3-theme-surface-light);
+                border-radius: 6px; margin-bottom: 12px; font-size: 14px; cursor: pointer;
+            `;
+            row.textContent = title;
+            const toggle = settingsSwitch(config[key] !== false);
+            toggle.onchange = () => {
+                if (field) field.hidden = !toggle.checked;
+                userSettings.taskBlockTomatoTime[key] = toggle.checked;
+                return saveTaskSettings();
+            };
+            row.appendChild(toggle);
+            container.appendChild(row);
+            if (field) {
+                field.hidden = !toggle.checked;
+                container.appendChild(field);
+            }
+            return toggle;
         };
-        hourEnableContainer.appendChild(hourEnableLabel);
-        hourEnableContainer.appendChild(hourEnableSwitch);
-        container.appendChild(hourEnableContainer);
 
-        // 小时格式属性名称（仅在启用时显示）
-        if (taskBlockConfig.enableHourAttr !== false) {
-            const hourAttrContainer = document.createElement('div');
-            hourAttrContainer.style.cssText = `
+        const addAttribute = (enabledKey, title, nameKey, nameLabel) => {
+            const field = document.createElement('div');
+            field.style.cssText = `
                 padding: 12px; background: var(--b3-theme-surface-light);
                 border-radius: 6px; margin-bottom: 12px; margin-left: 12px;
             `;
-            const hourAttrLabel = document.createElement('div');
-            hourAttrLabel.textContent = __tt("timer.hoursAttributeName");
-            hourAttrLabel.style.cssText = 'font-size: 14px; margin-bottom: 8px;';
-            const hourAttrInput = document.createElement('input');
-            hourAttrInput.type = 'text';
-            hourAttrInput.value = taskBlockConfig.hourAttrName || 'custom-tomato-time';
-            hourAttrInput.style.cssText = `
-                width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--b3-theme-surface);
-                border-radius: 4px; font-size: 13px;
+            const label = document.createElement('label');
+            label.textContent = nameLabel;
+            label.style.fontSize = '14px';
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.value = config[nameKey];
+            input.style.cssText = `
+                width: 100%; box-sizing: border-box; padding: 8px; margin-top: 8px;
+                border: 1px solid var(--b3-theme-surface); border-radius: 4px; font-size: 13px;
                 background: var(--b3-theme-background); color: var(--b3-theme-on-background);
             `;
-            hourAttrInput.onchange = async () => {
-                taskBlockConfig.hourAttrName = hourAttrInput.value.trim() || 'custom-tomato-time';
-                userSettings.taskBlockTomatoTime = taskBlockConfig;
-                await saveUserSettings();
+            input.onchange = () => {
+                userSettings.taskBlockTomatoTime[nameKey] = input.value.trim();
+                input.value = ensureTaskBlockTomatoTimeConfig()[nameKey];
+                return saveTaskSettings();
             };
-            hourAttrContainer.appendChild(hourAttrLabel);
-            hourAttrContainer.appendChild(hourAttrInput);
-            container.appendChild(hourAttrContainer);
-        }
-
-        // 分钟格式开关
-        const minuteEnableContainer = document.createElement('div');
-        minuteEnableContainer.style.cssText = `
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 12px; background: var(--b3-theme-surface-light);
-            border-radius: 6px; margin-bottom: 12px;
-        `;
-        const minuteEnableLabel = document.createElement('span');
-        minuteEnableLabel.textContent = __tt("timer.enableMinutesFormat");
-        minuteEnableLabel.style.cssText = 'font-size: 14px;';
-        const minuteEnableSwitch = document.createElement('input');
-        minuteEnableSwitch.type = 'checkbox';
-        minuteEnableSwitch.checked = taskBlockConfig.enableMinuteAttr !== false;
-        minuteEnableSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
-        minuteEnableSwitch.onchange = async (e) => {
-            taskBlockConfig.enableMinuteAttr = e.target.checked;
-            userSettings.taskBlockTomatoTime = taskBlockConfig;
-            await saveUserSettings();
-            showSettingsDialog();
+            label.appendChild(input);
+            field.appendChild(label);
+            addSwitch(enabledKey, title, field);
         };
-        minuteEnableContainer.appendChild(minuteEnableLabel);
-        minuteEnableContainer.appendChild(minuteEnableSwitch);
-        container.appendChild(minuteEnableContainer);
 
-        // 分钟格式属性名称（仅在启用时显示）
-        if (taskBlockConfig.enableMinuteAttr) {
-            const minuteAttrContainer = document.createElement('div');
-            minuteAttrContainer.style.cssText = `
-                padding: 12px; background: var(--b3-theme-surface-light);
-                border-radius: 6px; margin-bottom: 12px;
-            `;
-            const minuteAttrLabel = document.createElement('div');
-            minuteAttrLabel.textContent = __tt("timer.minutesAttributeName");
-            minuteAttrLabel.style.cssText = 'font-size: 14px; margin-bottom: 8px;';
-            const minuteAttrInput = document.createElement('input');
-            minuteAttrInput.type = 'text';
-            minuteAttrInput.value = taskBlockConfig.minuteAttrName || 'custom-tomato-minutes';
-            minuteAttrInput.style.cssText = `
-                width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--b3-theme-surface);
-                border-radius: 4px; font-size: 13px;
-                background: var(--b3-theme-background); color: var(--b3-theme-on-background);
-            `;
-            minuteAttrInput.onchange = async () => {
-                taskBlockConfig.minuteAttrName = minuteAttrInput.value.trim() || 'custom-tomato-minutes';
-                userSettings.taskBlockTomatoTime = taskBlockConfig;
-                await saveUserSettings();
-            };
-            minuteAttrContainer.appendChild(minuteAttrLabel);
-            minuteAttrContainer.appendChild(minuteAttrInput);
-            container.appendChild(minuteAttrContainer);
-        }
-
-        // 实际番茄数开关
-        const countEnableContainer = document.createElement('div');
-        countEnableContainer.style.cssText = `
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 12px; background: var(--b3-theme-surface-light);
-            border-radius: 6px; margin-bottom: 12px;
-        `;
-        const countEnableLabel = document.createElement('span');
-        countEnableLabel.textContent = __tt("timer.accumulateActualPomodoroCount");
-        countEnableLabel.style.cssText = 'font-size: 14px;';
-        const countEnableSwitch = document.createElement('input');
-        countEnableSwitch.type = 'checkbox';
-        countEnableSwitch.checked = taskBlockConfig.enableCountAttr !== false;
-        countEnableSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
-        countEnableSwitch.onchange = async (e) => {
-            taskBlockConfig.enableCountAttr = e.target.checked;
-            userSettings.taskBlockTomatoTime = taskBlockConfig;
-            await saveUserSettings();
-            showSettingsDialog();
+        const master = addSwitch('enabled', __tt("timer.accumulateFocusTimeOnTaskBlocks"));
+        const impact = settingsElement('p', 'task-impact');
+        impact.id = 'tomato-task-write-impact';
+        impact.setAttribute('role', 'status');
+        master.setAttribute('aria-describedby', impact.id);
+        const updateImpact = () => {
+            const state = master.checked ? __tt('center.taskWriteOn') : __tt('center.taskWriteOff');
+            impact.textContent = state + '\n' + __tt('center.taskWriteScope');
         };
-        countEnableContainer.appendChild(countEnableLabel);
-        countEnableContainer.appendChild(countEnableSwitch);
-        container.appendChild(countEnableContainer);
-
-        if (taskBlockConfig.enableCountAttr !== false) {
-            const countAttrContainer = document.createElement('div');
-            countAttrContainer.style.cssText = `
-                padding: 12px; background: var(--b3-theme-surface-light);
-                border-radius: 6px; margin-bottom: 12px;
-            `;
-            const countAttrLabel = document.createElement('div');
-            countAttrLabel.textContent = __tt("timer.actualPomodoroCountAttributeName");
-            countAttrLabel.style.cssText = 'font-size: 14px; margin-bottom: 8px;';
-            const countAttrInput = document.createElement('input');
-            countAttrInput.type = 'text';
-            countAttrInput.value = taskBlockConfig.countAttrName || 'custom-tomato-count';
-            countAttrInput.style.cssText = `
-                width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--b3-theme-surface);
-                border-radius: 4px; font-size: 13px;
-                background: var(--b3-theme-background); color: var(--b3-theme-on-background);
-            `;
-            countAttrInput.onchange = async () => {
-                taskBlockConfig.countAttrName = countAttrInput.value.trim() || 'custom-tomato-count';
-                userSettings.taskBlockTomatoTime = taskBlockConfig;
-                await saveUserSettings();
-            };
-            countAttrContainer.appendChild(countAttrLabel);
-            countAttrContainer.appendChild(countAttrInput);
-            container.appendChild(countAttrContainer);
-        }
-
-        // 预计番茄数开关
-        const estimateEnableContainer = document.createElement('div');
-        estimateEnableContainer.style.cssText = `
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 12px; background: var(--b3-theme-surface-light);
-            border-radius: 6px; margin-bottom: 12px;
-        `;
-        const estimateEnableLabel = document.createElement('span');
-        estimateEnableLabel.textContent = __tt("timer.enableEstimatedPomodoroCountAttribute");
-        estimateEnableLabel.style.cssText = 'font-size: 14px;';
-        const estimateEnableSwitch = document.createElement('input');
-        estimateEnableSwitch.type = 'checkbox';
-        estimateEnableSwitch.checked = taskBlockConfig.enableEstimateAttr !== false;
-        estimateEnableSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
-        estimateEnableSwitch.onchange = async (e) => {
-            taskBlockConfig.enableEstimateAttr = e.target.checked;
-            userSettings.taskBlockTomatoTime = taskBlockConfig;
-            await saveUserSettings();
-            showSettingsDialog();
-        };
-        estimateEnableContainer.appendChild(estimateEnableLabel);
-        estimateEnableContainer.appendChild(estimateEnableSwitch);
-        container.appendChild(estimateEnableContainer);
-
-        if (taskBlockConfig.enableEstimateAttr !== false) {
-            const estimateAttrContainer = document.createElement('div');
-            estimateAttrContainer.style.cssText = `
-                padding: 12px; background: var(--b3-theme-surface-light);
-                border-radius: 6px; margin-bottom: 12px;
-            `;
-            const estimateAttrLabel = document.createElement('div');
-            estimateAttrLabel.textContent = __tt("timer.estimatedPomodoroCountAttributeName");
-            estimateAttrLabel.style.cssText = 'font-size: 14px; margin-bottom: 8px;';
-            const estimateAttrInput = document.createElement('input');
-            estimateAttrInput.type = 'text';
-            estimateAttrInput.value = taskBlockConfig.estimateAttrName || 'custom-tomato-estimate-count';
-            estimateAttrInput.style.cssText = `
-                width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--b3-theme-surface);
-                border-radius: 4px; font-size: 13px;
-                background: var(--b3-theme-background); color: var(--b3-theme-on-background);
-            `;
-            estimateAttrInput.onchange = async () => {
-                taskBlockConfig.estimateAttrName = estimateAttrInput.value.trim() || 'custom-tomato-estimate-count';
-                userSettings.taskBlockTomatoTime = taskBlockConfig;
-                await saveUserSettings();
-            };
-            estimateAttrContainer.appendChild(estimateAttrLabel);
-            estimateAttrContainer.appendChild(estimateAttrInput);
-            container.appendChild(estimateAttrContainer);
-        }
+        master.addEventListener('change', updateImpact);
+        updateImpact();
+        container.appendChild(impact);
+        addAttribute('enableHourAttr', __tt("timer.enableHoursFormat"), 'hourAttrName', __tt("timer.hoursAttributeName"));
+        addAttribute('enableMinuteAttr', __tt("timer.enableMinutesFormat"), 'minuteAttrName', __tt("timer.minutesAttributeName"));
+        addAttribute('enableCountAttr', __tt("timer.accumulateActualPomodoroCount"), 'countAttrName', __tt("timer.actualPomodoroCountAttributeName"));
+        addAttribute('enableEstimateAttr', __tt("timer.enableEstimatedPomodoroCountAttribute"), 'estimateAttrName', __tt("timer.estimatedPomodoroCountAttributeName"));
     }
 
     /**
@@ -38844,8 +36642,6 @@ window.__setTomatoFloatState = function (payload) {
             breathingMinOpacity: 0.5,
             breathingMaxOpacity: 1
         };
-        const currentTheme = getCurrentTheme();
-        const themeConfig = getThemeConfig(currentTheme);
         const isMobile = isMobileDevice();
 
         // 标题
@@ -38853,20 +36649,6 @@ window.__setTomatoFloatState = function (payload) {
         title.innerHTML = `<strong>${__tt("timer.neonProgressBar")}</strong>`;
         title.style.cssText = 'margin-bottom: 12px; font-size: 15px;';
         container.appendChild(title);
-
-        // 说明
-        const desc = document.createElement('div');
-        desc.style.cssText = `
-            margin-bottom: 16px; padding: 12px;
-            background: var(--b3-theme-surface-light);
-            border-radius: 6px; font-size: 12px; line-height: 1.6;
-            color: var(--b3-theme-on-surface-light);
-        `;
-        desc.innerHTML = `${__tt("timer.aNeonGlowForUseAtNightChooseFrom")}<br>
-            • <strong>${__tt("timer.classicPinkPurpleNeon")}</strong>${__tt("timer.aSoftPinkAndPurpleNeonGradient2")}<br>
-            • <strong>${__tt("timer.futuristicBlueGreen")}</strong>${__tt("timer.coolBlueAndGreenTones2")}<br>
-            • <strong>${__tt("timer.customColor")}</strong>${__tt("timer.setYourOwnColorScheme")}`;
-        container.appendChild(desc);
 
         // 主题选择
         const themeLabel = document.createElement('div');
@@ -38887,11 +36669,8 @@ window.__setTomatoFloatState = function (payload) {
             for (const card of themeCardsContainer.querySelectorAll('.tomato-theme-card')) {
                 const theme = card.dataset.theme || '';
                 const active = theme === 'custom' ? isCustomSelected : (!isCustomSelected && theme === presetTheme);
-                if (active) {
-                    card.classList.add('tomato-theme-card--active');
-                } else {
-                    card.classList.remove('tomato-theme-card--active');
-                }
+                card.classList.toggle('tomato-theme-card--active', active);
+                card.setAttribute('aria-pressed', String(active));
             }
 
             if (customCard) {
@@ -38904,7 +36683,7 @@ window.__setTomatoFloatState = function (payload) {
 
         // 预设主题卡片
         Object.entries(NEON_THEMES).forEach(([key, config]) => {
-            const card = document.createElement('div');
+            const card = settingsElement('button');
             card.className = 'tomato-theme-card';
             card.dataset.theme = key;
             card.innerHTML = `
@@ -38917,10 +36696,11 @@ window.__setTomatoFloatState = function (payload) {
             card.onclick = async () => {
                 appearance.theme = key;
                 userSettings.appearance = appearance;
-                await saveUserSettings();
+                const saved = await saveUserSettings();
                 NeonStyleManager.refresh(); // 立即应用设置
                 addNeonStyles();
                 updateThemeCardSelection();
+                if (!saved) return showToast(__tt('timer.siyuanApiSaveFailed'), 3000);
                 showToastDialog(__tt("timer.themeChanged"), __tt("timer.switchedToTheTheme", { name: config.name }), 'success');
             };
             themeCardsContainer.appendChild(card);
@@ -38928,7 +36708,7 @@ window.__setTomatoFloatState = function (payload) {
 
         // 自定义颜色卡片
         const isCustomSelected = appearance.theme === 'custom';
-        customCard = document.createElement('div');
+        customCard = settingsElement('button');
         customCard.dataset.theme = 'custom';
         customCard.className = `tomato-theme-card ${isCustomSelected ? 'tomato-theme-card--active' : ''}`;
         customCard.innerHTML = `
@@ -38942,10 +36722,11 @@ window.__setTomatoFloatState = function (payload) {
             // 切换到自定义颜色主题
             appearance.theme = 'custom';
             userSettings.appearance = appearance;
-            await saveUserSettings();
+            const saved = await saveUserSettings();
             NeonStyleManager.refresh();
             addNeonStyles();
             updateThemeCardSelection();
+            if (!saved) return showToast(__tt('timer.siyuanApiSaveFailed'), 3000);
             showToastDialog(__tt("timer.selected"), __tt("timer.setCustomColorsBelow"), 'success');
             
             // 聚焦到自定义颜色输入框
@@ -39078,10 +36859,14 @@ window.__setTomatoFloatState = function (payload) {
                 glow: customGlow
             };
             userSettings.appearance = appearance;
-            await saveUserSettings();
+            const saved = await saveUserSettings();
             NeonStyleManager.refresh(); // 立即应用设置
             addNeonStyles();
             updateThemeCardSelection();
+            if (!saved) {
+                showToast(__tt("timer.siyuanApiSaveFailed"), 3000);
+                return;
+            }
             showToastDialog(__tt("timer.savesuccess"), __tt("timer.customColorapplied"), 'success');
         };
         customColorContainer.appendChild(saveCustomBtn);
@@ -39129,10 +36914,7 @@ window.__setTomatoFloatState = function (payload) {
         const neonLabel = document.createElement('span');
         neonLabel.textContent = __tt("timer.enableNeonGlow");
         neonLabel.style.cssText = 'font-size: 14px;';
-        const neonSwitch = document.createElement('input');
-        neonSwitch.type = 'checkbox';
-        neonSwitch.checked = appearance.enableNeonEffect !== false;
-        neonSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const neonSwitch = settingsSwitch(appearance.enableNeonEffect !== false, neonLabel.textContent);
         neonSwitch.onchange = async (e) => {
             appearance.enableNeonEffect = e.target.checked;
             userSettings.appearance = appearance;
@@ -39153,10 +36935,7 @@ window.__setTomatoFloatState = function (payload) {
         const breathingLabel = document.createElement('span');
         breathingLabel.innerHTML = `${__tt("timer.enableBreathingAnimation")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.onlyWhileTheTimerIsRunning")}</span>`;
         breathingLabel.style.cssText = 'font-size: 14px;';
-        const breathingSwitch = document.createElement('input');
-        breathingSwitch.type = 'checkbox';
-        breathingSwitch.checked = appearance.enableBreathing !== false;
-        breathingSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const breathingSwitch = settingsSwitch(appearance.enableBreathing !== false, breathingLabel.textContent);
         breathingSwitch.onchange = async (e) => {
             appearance.enableBreathing = e.target.checked;
             userSettings.appearance = appearance;
@@ -39350,10 +37129,7 @@ window.__setTomatoFloatState = function (payload) {
         const indicatorLabel = document.createElement('span');
         indicatorLabel.innerHTML = `${__tt("timer.showProgressIndicator")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.triangleAtTheEndOfTheProgressBar")}</span>`;
         indicatorLabel.style.cssText = 'font-size: 14px;';
-        const indicatorSwitch = document.createElement('input');
-        indicatorSwitch.type = 'checkbox';
-        indicatorSwitch.checked = appearance.showIndicator !== false;
-        indicatorSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const indicatorSwitch = settingsSwitch(appearance.showIndicator !== false, indicatorLabel.textContent);
         indicatorSwitch.onchange = async (e) => {
             appearance.showIndicator = e.target.checked;
             userSettings.appearance = appearance;
@@ -39363,273 +37139,6 @@ window.__setTomatoFloatState = function (payload) {
         indicatorContainer.appendChild(indicatorLabel);
         indicatorContainer.appendChild(indicatorSwitch);
         container.appendChild(indicatorContainer);
-
-        ensureTimelineSettings();
-        const timelineIndicatorColorContainer = document.createElement('div');
-        timelineIndicatorColorContainer.style.cssText = `
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 12px; background: var(--b3-theme-surface-light);
-            border-radius: 6px; margin-bottom: 12px;
-            gap: 10px;
-        `;
-        const timelineIndicatorColorLabel = document.createElement('span');
-        timelineIndicatorColorLabel.innerHTML = `${__tt("timer.timelineIndicatorColor")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.lineAndTriangle")}</span>`;
-        timelineIndicatorColorLabel.style.cssText = 'font-size: 14px; flex: 1;';
-        const timelineIndicatorColorText = document.createElement('input');
-        timelineIndicatorColorText.type = 'text';
-        timelineIndicatorColorText.value = String(userSettings?.timeline?.indicatorColor || getTimelineIndicatorColor(null, null) || '#FF1744');
-        timelineIndicatorColorText.style.cssText = 'width: 110px; padding: 6px 8px; border: 1px solid var(--b3-theme-surface); border-radius: 6px; font-size: 12px; font-family: monospace;';
-        let timelineIndicatorPicker = null;
-        let timelineIndicatorColorInput = null;
-        if (isMobile) {
-            timelineIndicatorPicker = createMobileColorPickerButton(__tt("timer.timelineIndicatorColor2"), timelineIndicatorColorText.value, (c) => {
-                timelineIndicatorColorText.value = c;
-                setTimeout(() => { try { commitTimelineIndicatorColor(); } catch (e) {} }, 0);
-            }, { defaultColor: '#FF1744', showHexText: false });
-        } else {
-            timelineIndicatorColorInput = document.createElement('input');
-            timelineIndicatorColorInput.type = 'color';
-            timelineIndicatorColorInput.value = timelineIndicatorColorText.value;
-            timelineIndicatorColorInput.style.cssText = 'width: 40px; height: 30px; cursor: pointer; border: none; padding: 0;';
-        }
-        const commitTimelineIndicatorColor = async () => {
-            const raw = String(timelineIndicatorColorText.value || '').trim();
-            const m = raw.match(/^#?([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/);
-            if (!m) return;
-            const hex = m[1].length === 3 ? m[1].split('').map(ch => `${ch}${ch}`).join('') : m[1];
-            userSettings.timeline.indicatorColor = `#${hex}`;
-            await saveUserSettings();
-            try {
-                if (timelineNowLine) {
-                    const c = userSettings.timeline.indicatorColor;
-                    timelineNowLine.style.background = c;
-                    const arrow = timelineNowLine.querySelector('div');
-                    if (arrow) arrow.style.borderTopColor = c;
-                }
-            } catch (e) {}
-            try { updateTimelineBar(true); } catch (e) {}
-        };
-        if (timelineIndicatorColorInput) {
-            timelineIndicatorColorInput.oninput = () => { timelineIndicatorColorText.value = timelineIndicatorColorInput.value; };
-        }
-        timelineIndicatorColorText.oninput = () => {
-            const raw = String(timelineIndicatorColorText.value || '').trim();
-            if (/^#?[0-9A-Fa-f]{6}$/.test(raw)) {
-                const v = raw.startsWith('#') ? raw : `#${raw}`;
-                if (timelineIndicatorColorInput) timelineIndicatorColorInput.value = v;
-                if (timelineIndicatorPicker) timelineIndicatorPicker?.setColor(v);
-            }
-        };
-        let timelineIndicatorCommitTimer = null;
-        timelineIndicatorColorText.oninput = () => {
-            const raw = String(timelineIndicatorColorText.value || '').trim();
-            if (/^#?([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/.test(raw)) {
-                const v = raw.startsWith('#') ? raw : `#${raw}`;
-                if (timelineIndicatorColorInput && /^#([0-9A-Fa-f]{6})$/.test(v)) timelineIndicatorColorInput.value = v;
-                if (timelineIndicatorPicker && /^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})$/.test(v)) timelineIndicatorPicker?.setColor?.(v);
-                if (timelineIndicatorCommitTimer) clearTimeout(timelineIndicatorCommitTimer);
-                timelineIndicatorCommitTimer = setTimeout(() => { commitTimelineIndicatorColor(); }, 300);
-            }
-        };
-        timelineIndicatorColorText.onchange = commitTimelineIndicatorColor;
-        if (timelineIndicatorColorInput) timelineIndicatorColorInput.onchange = commitTimelineIndicatorColor;
-        timelineIndicatorColorContainer.appendChild(timelineIndicatorColorLabel);
-        if (timelineIndicatorPicker) timelineIndicatorColorContainer.appendChild(timelineIndicatorPicker.element);
-        if (timelineIndicatorColorInput) timelineIndicatorColorContainer.appendChild(timelineIndicatorColorInput);
-        timelineIndicatorColorContainer.appendChild(timelineIndicatorColorText);
-        container.appendChild(timelineIndicatorColorContainer);
-
-        const axisLabelPositionContainer = document.createElement('div');
-        axisLabelPositionContainer.style.cssText = `
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 12px; background: var(--b3-theme-surface-light);
-            border-radius: 6px; margin-bottom: 12px;
-            gap: 10px;
-        `;
-        const axisLabelPositionLabel = document.createElement('span');
-        axisLabelPositionLabel.innerHTML = `${__tt("timer.timelineLabelPosition")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.topCenterBottom")}</span>`;
-        axisLabelPositionLabel.style.cssText = 'font-size: 14px; flex: 1;';
-        const axisLabelPositionSelect = document.createElement('select');
-        axisLabelPositionSelect.style.cssText = `
-            width: 130px; padding: 6px 8px; border: 1px solid var(--b3-theme-surface);
-            border-radius: 6px; font-size: 12px;
-            background: var(--b3-theme-background); color: var(--b3-theme-on-background);
-        `;
-        const axisPosOptions = [
-            { value: 'top', label: __tt("timer.top") },
-            { value: 'middle', label: __tt("common.center") },
-            { value: 'bottom', label: __tt("timer.bottom") },
-        ];
-        axisPosOptions.forEach(opt => {
-            const option = document.createElement('option');
-            option.value = opt.value;
-            option.textContent = opt.label;
-            axisLabelPositionSelect.appendChild(option);
-        });
-        axisLabelPositionSelect.value = String(userSettings?.timeline?.axisLabelPosition || 'top');
-        axisLabelPositionSelect.onchange = async () => {
-            ensureTimelineSettings();
-            userSettings.timeline.axisLabelPosition = String(axisLabelPositionSelect.value || 'top');
-            await saveUserSettings();
-            try { updateTimelineBar(true); } catch (e) {}
-        };
-        axisLabelPositionContainer.appendChild(axisLabelPositionLabel);
-        axisLabelPositionContainer.appendChild(axisLabelPositionSelect);
-        container.appendChild(axisLabelPositionContainer);
-
-        const axisLabelHourOnlyContainer = document.createElement('div');
-        axisLabelHourOnlyContainer.style.cssText = `
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 12px; background: var(--b3-theme-surface-light);
-            border-radius: 6px; margin-bottom: 12px;
-        `;
-        const axisLabelHourOnlyLabel = document.createElement('span');
-        axisLabelHourOnlyLabel.innerHTML = `${__tt("timer.showOnlyHoursOnTimelineLabels")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.hideminutes")}</span>`;
-        axisLabelHourOnlyLabel.style.cssText = 'font-size: 14px;';
-        const axisLabelHourOnlySwitch = document.createElement('input');
-        axisLabelHourOnlySwitch.type = 'checkbox';
-        axisLabelHourOnlySwitch.checked = userSettings?.timeline?.axisLabelHourOnly === true;
-        axisLabelHourOnlySwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
-        axisLabelHourOnlySwitch.onchange = async (e) => {
-            ensureTimelineSettings();
-            userSettings.timeline.axisLabelHourOnly = e.target.checked;
-            await saveUserSettings();
-            try { updateTimelineBar(true); } catch (e) {}
-        };
-        axisLabelHourOnlyContainer.appendChild(axisLabelHourOnlyLabel);
-        axisLabelHourOnlyContainer.appendChild(axisLabelHourOnlySwitch);
-        container.appendChild(axisLabelHourOnlyContainer);
-
-        const createAxisFontSizeSlider = (labelText, initialValue, onCommit) => {
-            const box = document.createElement('div');
-            box.style.cssText = `
-                padding: 12px; background: var(--b3-theme-surface-light);
-                border-radius: 6px; margin-bottom: 12px;
-            `;
-            const label = document.createElement('div');
-            label.textContent = `${labelText}: ${initialValue}px`;
-            label.style.cssText = 'font-size: 14px; margin-bottom: 8px;';
-            const slider = document.createElement('input');
-            slider.type = 'range';
-            slider.min = '8';
-            slider.max = '18';
-            slider.step = '1';
-            slider.value = String(Math.round(initialValue));
-            slider.style.cssText = 'width: 100%; cursor: pointer;';
-            slider.oninput = (e) => {
-                label.textContent = `${labelText}: ${e.target.value}px`;
-            };
-            slider.onchange = async (e) => {
-                const v = Math.max(8, Math.min(18, parseInt(e.target.value, 10) || initialValue));
-                label.textContent = `${labelText}: ${v}px`;
-                await onCommit(v);
-            };
-            box.appendChild(label);
-            box.appendChild(slider);
-            return box;
-        };
-
-        const initialAxisDesktopFontSize = Math.max(8, Math.min(18, Number(userSettings?.timeline?.axisLabelFontSizeDesktopPx) || 10));
-        container.appendChild(createAxisFontSizeSlider(__tt("timer.timelineLabelFontSizeDesktop"), initialAxisDesktopFontSize, async (v) => {
-            ensureTimelineSettings();
-            userSettings.timeline.axisLabelFontSizeDesktopPx = v;
-            await saveUserSettings();
-            try { updateTimelineBar(true); } catch (e) {}
-        }));
-
-        const initialAxisMobileFontSize = Math.max(8, Math.min(18, Number(userSettings?.timeline?.axisLabelFontSizeMobilePx) || 8));
-        container.appendChild(createAxisFontSizeSlider(__tt("timer.timelineLabelFontSizeMobile"), initialAxisMobileFontSize, async (v) => {
-            ensureTimelineSettings();
-            userSettings.timeline.axisLabelFontSizeMobilePx = v;
-            await saveUserSettings();
-            try { updateTimelineBar(true); } catch (e) {}
-        }));
-
-        const createAxisColorRow = (labelHtml, getCurrentValue, onCommit, defaultColor) => {
-            const rowEl = document.createElement('div');
-            rowEl.style.cssText = `
-                display: flex; align-items: center; justify-content: space-between;
-                padding: 12px; background: var(--b3-theme-surface-light);
-                border-radius: 6px; margin-bottom: 12px;
-                gap: 10px;
-            `;
-            const labelEl = document.createElement('span');
-            labelEl.innerHTML = labelHtml;
-            labelEl.style.cssText = 'font-size: 14px; flex: 1;';
-            const textEl = document.createElement('input');
-            textEl.type = 'text';
-            textEl.value = String(getCurrentValue() || '');
-            textEl.style.cssText = 'width: 110px; padding: 6px 8px; border: 1px solid var(--b3-theme-surface); border-radius: 6px; font-size: 12px; font-family: monospace;';
-            let pickerEl = null;
-            let colorEl = null;
-            const syncToColorInput = () => {
-                const raw = String(textEl.value || '').trim();
-                const m = raw.match(/^#?([0-9A-Fa-f]{6})$/);
-                if (!m) return;
-                const v = `#${m[1]}`;
-                if (colorEl) colorEl.value = v;
-                if (pickerEl) pickerEl?.setColor?.(v);
-            };
-            if (isMobile) {
-                const initRaw = String(textEl.value || '').trim();
-                const initHex = initRaw.match(/^#?([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/) ? (initRaw.startsWith('#') ? initRaw : `#${initRaw}`) : defaultColor;
-                pickerEl = createMobileColorPickerButton(labelEl.textContent || __tt("timer.color"), initHex, (c) => {
-                    textEl.value = c;
-                    setTimeout(() => { try { onCommit(); } catch (e) {} }, 0);
-                }, { defaultColor, showHexText: false });
-            } else {
-                colorEl = document.createElement('input');
-                colorEl.type = 'color';
-                colorEl.value = defaultColor;
-                syncToColorInput();
-                colorEl.style.cssText = 'width: 40px; height: 30px; cursor: pointer; border: none; padding: 0;';
-                colorEl.oninput = () => { textEl.value = colorEl.value; };
-                colorEl.onchange = () => { try { onCommit(); } catch (e) {} };
-            }
-            let commitTimer = null;
-            textEl.oninput = () => {
-                syncToColorInput();
-                if (commitTimer) clearTimeout(commitTimer);
-                commitTimer = setTimeout(() => { try { onCommit(); } catch (e) {} }, 350);
-            };
-            textEl.onchange = () => { try { onCommit(); } catch (e) {} };
-            rowEl.appendChild(labelEl);
-            if (pickerEl) rowEl.appendChild(pickerEl.element);
-            if (colorEl) rowEl.appendChild(colorEl);
-            rowEl.appendChild(textEl);
-            return { rowEl, textEl };
-        };
-
-        const axisTickRow = createAxisColorRow(
-            `${__tt("timer.timelineTickColor")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.tickMarks")}</span>`,
-            () => (userSettings?.timeline?.axisTickColor || 'rgba(0,0,0,0.3)'),
-            async () => {
-                ensureTimelineSettings();
-                const raw = String(axisTickRow.textEl?.value || '').trim();
-                if (!raw) return;
-                userSettings.timeline.axisTickColor = raw;
-                await saveUserSettings();
-                try { updateTimelineBar(true); } catch (e) {}
-            },
-            '#000000'
-        );
-        container.appendChild(axisTickRow.rowEl);
-
-        const axisLabelRow = createAxisColorRow(
-            `${__tt("timer.timelineLabelColor")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.numbers")}</span>`,
-            () => (userSettings?.timeline?.axisLabelColor || 'rgba(0,0,0,0.6)'),
-            async () => {
-                ensureTimelineSettings();
-                const raw = String(axisLabelRow.textEl?.value || '').trim();
-                if (!raw) return;
-                userSettings.timeline.axisLabelColor = raw;
-                await saveUserSettings();
-                try { updateTimelineBar(true); } catch (e) {}
-            },
-            '#000000'
-        );
-        container.appendChild(axisLabelRow.rowEl);
-
         // 平滑动画开关
         const smoothContainer = document.createElement('div');
         smoothContainer.style.cssText = `
@@ -39640,10 +37149,7 @@ window.__setTomatoFloatState = function (payload) {
         const smoothLabel = document.createElement('span');
         smoothLabel.innerHTML = `${__tt("timer.enableSmoothAnimation")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.turnOffToReduceResourceUse")}</span>`;
         smoothLabel.style.cssText = 'font-size: 14px;';
-        const smoothSwitch = document.createElement('input');
-        smoothSwitch.type = 'checkbox';
-        smoothSwitch.checked = appearance.enableSmoothAnimation !== false;
-        smoothSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const smoothSwitch = settingsSwitch(appearance.enableSmoothAnimation !== false, smoothLabel.textContent);
         smoothSwitch.onchange = async (e) => {
             appearance.enableSmoothAnimation = e.target.checked;
             userSettings.appearance = appearance;
@@ -39664,10 +37170,7 @@ window.__setTomatoFloatState = function (payload) {
         const autoSwitchLabel = document.createElement('span');
         autoSwitchLabel.innerHTML = `${__tt("timer.switchThemesByTimeOfDay")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.pinkBluePinkDarkBlue")}</span>`;
         autoSwitchLabel.style.cssText = 'font-size: 14px;';
-        const autoSwitchSwitch = document.createElement('input');
-        autoSwitchSwitch.type = 'checkbox';
-        autoSwitchSwitch.checked = appearance.autoSwitchTheme === true;
-        autoSwitchSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const autoSwitchSwitch = settingsSwitch(appearance.autoSwitchTheme === true, autoSwitchLabel.textContent);
         autoSwitchSwitch.onchange = async (e) => {
             appearance.autoSwitchTheme = e.target.checked;
             userSettings.appearance = appearance;
@@ -39688,10 +37191,7 @@ window.__setTomatoFloatState = function (payload) {
         const stopwatchBarLabel = document.createElement('span');
         stopwatchBarLabel.innerHTML = `${__tt("timer.focusStopwatchProgressBar")}<span style="font-size: 11px; color: var(--b3-theme-on-surface-light);">${__tt("timer.greenByDefaultBreathingWhileRunning")}</span>`;
         stopwatchBarLabel.style.cssText = 'font-size: 14px;';
-        const stopwatchBarSwitch = document.createElement('input');
-        stopwatchBarSwitch.type = 'checkbox';
-        stopwatchBarSwitch.checked = appearance.enableStopwatchBar !== false;
-        stopwatchBarSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const stopwatchBarSwitch = settingsSwitch(appearance.enableStopwatchBar !== false, stopwatchBarLabel.textContent);
         stopwatchBarSwitch.onchange = async (e) => {
             appearance.enableStopwatchBar = e.target.checked;
             userSettings.appearance = appearance;
@@ -39778,10 +37278,7 @@ window.__setTomatoFloatState = function (payload) {
         const syncEnableLabel = document.createElement('span');
         syncEnableLabel.textContent = __tt("timer.enableDeviceSynchronization");
         syncEnableLabel.style.cssText = 'font-size: 14px;';
-        const syncEnableSwitch = document.createElement('input');
-        syncEnableSwitch.type = 'checkbox';
-        syncEnableSwitch.checked = isSyncEnabled();
-        syncEnableSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const syncEnableSwitch = settingsSwitch(isSyncEnabled(), syncEnableLabel.textContent);
         syncEnableContainer.appendChild(syncEnableLabel);
         syncEnableContainer.appendChild(syncEnableSwitch);
         container.appendChild(syncEnableContainer);
@@ -39858,13 +37355,9 @@ window.__setTomatoFloatState = function (payload) {
         autoSyncLabel.textContent = __tt("timer.triggerSiyuanSyncWhenTimerStateChanges");
         autoSyncLabel.style.cssText = 'font-size: 14px;';
         
-        const autoSyncSwitch = document.createElement('input');
-        autoSyncSwitch.type = 'checkbox';
         // 确保 userSettings.sync 存在
         if (!userSettings.sync) userSettings.sync = { autoTriggerSiyuanSync: true };
-        
-        autoSyncSwitch.checked = userSettings.sync.autoTriggerSiyuanSync !== false;
-        autoSyncSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const autoSyncSwitch = settingsSwitch(userSettings.sync.autoTriggerSiyuanSync !== false, autoSyncLabel.textContent);
         autoSyncSwitch.onchange = async (e) => {
             userSettings.sync.autoTriggerSiyuanSync = e.target.checked;
             await saveUserSettings();
@@ -39884,12 +37377,9 @@ window.__setTomatoFloatState = function (payload) {
         const assocSyncLabel = document.createElement('span');
         assocSyncLabel.textContent = __tt("timer.syncTaskLinks");
         assocSyncLabel.style.cssText = 'font-size: 14px;';
-        const assocSyncSwitch = document.createElement('input');
-        assocSyncSwitch.type = 'checkbox';
         if (!userSettings.sync) userSettings.sync = { autoTriggerSiyuanSync: true };
         if (typeof userSettings.sync.syncTaskAssociation !== 'boolean') userSettings.sync.syncTaskAssociation = false;
-        assocSyncSwitch.checked = userSettings.sync.syncTaskAssociation === true;
-        assocSyncSwitch.style.cssText = 'width: 20px; height: 20px; cursor: pointer;';
+        const assocSyncSwitch = settingsSwitch(userSettings.sync.syncTaskAssociation === true, assocSyncLabel.textContent);
         assocSyncSwitch.onchange = async (e) => {
             userSettings.sync.syncTaskAssociation = e.target.checked;
             await saveUserSettings();
@@ -40954,17 +38444,7 @@ window.__setTomatoFloatState = function (payload) {
     }
     
     // 设置变更后的刷新函数
-    window.refreshHistoryAfterSettingsChange = async () => {
-        // 如果历史对话框已打开，直接刷新它
-        const dialog = document.getElementById('tomy-tomato-history-dialog');
-        const backdrop = document.getElementById('tomy-tomato-history-backdrop');
-        if (dialog && backdrop) {
-            const currentPage = historyState.currentPage;
-            dialog.remove();
-            backdrop.remove();
-            showHistoryDialog(currentPage);
-        }
-    };
+    window.refreshHistoryAfterSettingsChange = refreshHistoryDialogIfOpen;
     
     const inject = () => {
         if (__tomatoDestroyed) return;
@@ -41180,8 +38660,7 @@ window.__setTomatoFloatState = function (payload) {
         try { document.getElementById('tomy-task-block-tooltip')?.remove(); } catch (e) {}
         try { document.getElementById('tomato-time-select-backdrop')?.remove(); } catch (e) {}
         try { document.getElementById('tomato-time-select-dialog')?.remove(); } catch (e) {}
-        try { document.getElementById('tomato-settings-backdrop')?.remove(); } catch (e) {}
-        try { document.getElementById('tomato-settings-dialog')?.remove(); } catch (e) {}
+        try { document.getElementById('tomato-settings-dialog')?.dismiss(); } catch (e) {}
         try { document.getElementById('tomato-breadcrumb-btn')?.remove(); } catch (e) {}
         try { closeTimerContextMenu(); } catch (e) {}
         try { closeTaskAssociationPicker(); } catch (e) {}
@@ -46343,7 +43822,7 @@ window.__setTomatoFloatState = function (payload) {
             } else {
                 reminderAudio.src = reminderSettings.audioUrl;
             }
-            reminderAudio.volume = reminderSettings.reminderAudioVolume || 0.8;
+            reminderAudio.volume = reminderSettings.reminderAudioVolume ?? 0.8;
             reminderAudio.play().catch(e => Logger.warn('播放提醒音频失败:', e));
         } catch (e) { Logger.warn('播放提醒音频失败:', e); }
     }
@@ -49765,14 +47244,15 @@ window.__setTomatoFloatState = function (payload) {
         const volumeSection = document.createElement('div');
         volumeSection.style.cssText = 'padding:12px 0;border-bottom:1px solid var(--b3-theme-surface-light);';
         const volumeLabel = document.createElement('div');
-        volumeLabel.textContent = __tt("timer.reminderVolume") + Math.round((reminderSettings.reminderAudioVolume || 0.8) * 100) + '%';
+        const reminderVolumePercent = Math.round((reminderSettings.reminderAudioVolume ?? 0.8) * 100);
+        volumeLabel.textContent = __tt("timer.reminderVolume") + reminderVolumePercent + '%';
         volumeLabel.style.cssText = 'font-size:14px;margin-bottom:10px;';
         volumeSection.appendChild(volumeLabel);
         const volumeSlider = document.createElement('input');
         volumeSlider.type = 'range';
         volumeSlider.min = '0';
         volumeSlider.max = '100';
-        volumeSlider.value = Math.round((reminderSettings.reminderAudioVolume || 0.8) * 100);
+        volumeSlider.value = reminderVolumePercent;
         volumeSlider.style.cssText = 'width:100%;cursor:pointer;';
         volumeSlider.oninput = (e) => { const vol = parseInt(e.target.value) / 100; reminderSettings.reminderAudioVolume = vol; volumeLabel.textContent = __tt("timer.reminderVolume") + e.target.value + '%'; };
         volumeSection.appendChild(volumeSlider);
