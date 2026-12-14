@@ -56,7 +56,7 @@ const context = {
 };
 context.globalThis = context;
 vm.createContext(context);
-vm.runInContext(`${source.slice(start, end)}\nthis.__test = { getNextReminderDateTime, __getNextFollowTaskReminderPreviewDateTime };`, context);
+vm.runInContext(`${source.slice(start, end)}\nthis.__test = { getNextReminderDateTime };`, context);
 
 const reminder = {
     enabled: true,
@@ -77,11 +77,8 @@ const reminder = {
 };
 const afterCurrent = new Date('2026-07-18T09:01:00');
 assert.equal(context.__test.getNextReminderDateTime(reminder, afterCurrent), null, 'runtime follow logic must remain unchanged before task advancement');
-const preview = context.__test.__getNextFollowTaskReminderPreviewDateTime(reminder, afterCurrent);
-assert.ok(preview instanceof Date && !Number.isNaN(preview.getTime()));
-assert.equal(normalizeDateKey(preview), '2026-07-19');
-assert.equal(preview.getHours(), 9);
-assert.equal(preview.getMinutes(), 0);
+const advanced = { ...reminder, taskCompletionTime: '2026-07-19' };
+assert.equal(normalizeDateKey(context.__test.getNextReminderDateTime(advanced, afterCurrent)), '2026-07-19');
 
 const fsrsReminder = {
     ...reminder,
@@ -99,21 +96,12 @@ assert.equal(
     null,
     'FSRS reminders must not fabricate a fixed future occurrence after the current due time'
 );
-assert.equal(
-    context.__test.__getNextFollowTaskReminderPreviewDateTime(fsrsReminder, afterCurrent),
-    null,
-    'FSRS follow previews must wait for the next task review result'
-);
-
 const deletedCurrentFollow = {
     ...reminder,
     excludedOccurrences: [{ date: '2026-07-18', time: '09:00' }],
 };
 const nextFollowAfterDeletedCurrent = context.__test.getNextReminderDateTime(deletedCurrentFollow, new Date('2026-07-18T08:00:00'));
-assert.ok(nextFollowAfterDeletedCurrent instanceof Date && !Number.isNaN(nextFollowAfterDeletedCurrent.getTime()));
-assert.equal(normalizeDateKey(nextFollowAfterDeletedCurrent), '2026-07-19', 'deleted follow occurrence must project the next task recurrence');
-assert.equal(nextFollowAfterDeletedCurrent.getHours(), 9);
-assert.equal(nextFollowAfterDeletedCurrent.getMinutes(), 0);
+assert.equal(nextFollowAfterDeletedCurrent, null, 'an exclusion cannot advance the actual task schedule');
 
 const weeklyDeletedCurrent = {
     ...reminder,
@@ -127,11 +115,7 @@ const weeklyDeletedCurrent = {
     },
     excludedOccurrences: [{ date: '2026-07-20', time: '09:00' }],
 };
-assert.equal(
-    normalizeDateKey(context.__test.getNextReminderDateTime(weeklyDeletedCurrent, new Date('2026-07-20T08:00:00'))),
-    '2026-07-22',
-    'follow-task preview must preserve selected weekdays'
-);
+assert.equal(context.__test.getNextReminderDateTime(weeklyDeletedCurrent, new Date('2026-07-20T08:00:00')), null);
 
 const emptyWeeklyDeletedCurrent = {
     ...weeklyDeletedCurrent,
@@ -140,11 +124,7 @@ const emptyWeeklyDeletedCurrent = {
         weekdays: [],
     },
 };
-assert.equal(
-    normalizeDateKey(context.__test.getNextReminderDateTime(emptyWeeklyDeletedCurrent, new Date('2026-07-20T08:00:00'))),
-    '2026-07-27',
-    'empty follow-task weekdays must use the task due weekday'
-);
+assert.equal(context.__test.getNextReminderDateTime(emptyWeeklyDeletedCurrent, new Date('2026-07-20T08:00:00')), null);
 
 const deletedSeveralFollowOccurrences = {
     ...reminder,
@@ -153,12 +133,7 @@ const deletedSeveralFollowOccurrences = {
         time: '09:00',
     })),
 };
-const nextFollowAfterSeveralDeletes = context.__test.getNextReminderDateTime(
-    deletedSeveralFollowOccurrences,
-    new Date('2026-07-18T08:00:00')
-);
-assert.ok(nextFollowAfterSeveralDeletes instanceof Date && !Number.isNaN(nextFollowAfterSeveralDeletes.getTime()));
-assert.equal(normalizeDateKey(nextFollowAfterSeveralDeletes), '2026-07-28', 'consecutive single deletions must skip every stored exception');
+assert.equal(context.__test.getNextReminderDateTime(deletedSeveralFollowOccurrences, new Date('2026-07-18T08:00:00')), null);
 
 const independent = {
     enabled: true,

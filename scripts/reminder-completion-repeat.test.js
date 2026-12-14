@@ -60,6 +60,7 @@ const harness = (initial = base) => {
         ['const __normalizeReminderTaskRepeatTrigger =', 'const __hasReminderIndependentLoop ='],
         ['const __normalizeReminderTaskRepeatState =', 'const __resolveReminderDialogRepeatMode ='],
         ['const __isFollowTaskCheckinReminder =', 'const __getReminderEvery ='],
+        ['const __buildReminderMonthlyDate =', 'const __getReminderIntervalLabel ='],
         ['const __getReminderCompletionDateKey =', 'const __getReminderMondayStart ='],
         ['const __getReminderMondayStart =', 'const __collectReminderOccurrencesInRange ='],
         ['const __getLastDueReminderDateTime =', 'const __getSessionNotifiedSet ='],
@@ -112,6 +113,8 @@ function journalDevice(files, initial = base, { encrypted = false, followUps = {
         ['async function saveBlockReminder(', 'const __getReminderDockMeta ='],
     ]) vm.runInContext(between(first, last), ctx);
     return {
+        action: vm.runInContext('__getReminderActionContext', ctx),
+        history: vm.runInContext(between('    async function __getReminderDockHistory(', '    async function __renderReminderDockListNow(') + '\n__getReminderDockHistory', ctx),
         ...ctx.api, raw: () => clone(raw), replace: value => { raw = clone(value); }, writes: () => attrWrites,
         scans: () => scans, cleanup: () => ctx.__cleanupReminderHistory(),
         refreshIndex: () => ctx.__loadReminderOccurrenceIndex(true),
@@ -123,7 +126,111 @@ function journalDevice(files, initial = base, { encrypted = false, followUps = {
     };
 }
 
+async function testFollowDeviceRead() {
+    const { context } = harness();
+    const due = '2026-09-14';
+    const raw = { ...base, repeatMode: 'followTaskRepeat', trigger: 'due', interval: 'once', startDate: due, times: ['09:00'] };
+    const attrs = { 'custom-tomato-reminder': JSON.stringify(raw), due };
+    let marker = 'x';
+    const sqlRow = { id: raw.blockId, type: 'i', markdown: '- [>] SQL task', task_completion_time: due,
+        reminder_data: attrs['custom-tomato-reminder'] };
+    let kernelCode = 0;
+    const reads = [];
+    const calls = [];
+    const registry = new Map();
+    Object.assign(context, {
+        localStorage: { getItem: key => registry.get(key), setItem: (key, value) => registry.set(key, value) },
+        REMINDER_DEVICE_SCHEDULE_REGISTRY_KEY: 'registry', SYNC_DEVICE_ID: 'test', DEVICE_NOTIFICATION_CHANNEL: 'timer',
+        resolveTomatoTaskTarget: async id => ({ kind: 'task', context: { attrHostId: id } }),
+        isMobileDevice: () => true, isRemindersGloballyEnabled: () => true,
+        shouldPreferDeviceNotificationBackend: () => true, reminderSettings: { enabled: true, systemNotificationEnabled: true },
+        __getReminderScheduleSignature: () => 'same', __getReminderNotificationTitle: () => '', __getReminderNotificationBody: () => '',
+        normalizeNotificationId: n => Number.isInteger(n) ? n : null,
+        cancelDeviceNotificationCompat: async id => { calls.push('cancel:' + id); return true; },
+        sendDeviceNotificationCompat: async () => { calls.push('send'); return 71; },
+        TASK_START_DATE_ATTR: 'start', TASK_REPEAT_RULE_ATTR: 'rule', TASK_REPEAT_STATE_ATTR: 'state',
+        REMINDER_DEVICE_SCHEDULE_WINDOW_DAYS: 7, REMINDER_DEVICE_SCHEDULE_MAX_OCCURRENCES: 5,
+        __getTaskCompletionTimeAttrKeys: () => ['due'],
+        __getTaskCompletionTimeAttrValue: row => row.due, getReminderAttrsForWrite: async () => attrs,
+        __loadReminderDeleteIndex: async () => new Set(), __reminderDeleteKey: () => 'task',
+        __readReminderOccurrenceProjection: async reminder => reminder,
+        escapeSqlString: id => id,
+        fetch: async (url, init) => {
+            reads.push(url);
+            const { id } = JSON.parse(init.body);
+            const response = url === '/api/block/getBlockKramdown'
+                ? { code: kernelCode, msg: '', data: { id, kramdown: '- [' + marker + '] Future task' } }
+                : { code: 0, msg: '', data: [sqlRow] };
+            return { ok: true, status: 200, text: async () => JSON.stringify(response) };
+        },
+    });
+    vm.runInContext([
+        between('function safeJsonParse(', 'function openTomatoColorPickerDialog('),
+        between('async function queryTomatoKernelRows(', 'async function resolveTomatoTaskTargetFromKernel('),
+        between('const __getReminderFollowTaskAnchorKey =', 'const __isFollowTaskCheckinReminder ='),
+        between('const __isCompletedReminderTaskBlockRow =', 'const __sanitizeReminderData ='),
+        between('async function __getReminderTaskContext', 'async function resolveReminderTaskAttrContext'),
+        between('async function readReminderFromResolvedContext(', 'globalThis.__tomatoTimer ='),
+        between('async function queryAllReminderBlocks(', 'async function __readReminderForDevice('),
+        between('async function __readReminderForDevice', 'const __getReminderDockMeta ='),
+        between('const __buildReminderOccurrenceEntry =', 'function stableWechatReminderHash'),
+        between('const __getReminderDeviceScheduleRegistry =', 'const __getReminderNotificationClientLabel ='),
+        between('const __buildReminderSchedulePlanKey =', 'let __allReminderDeviceSchedulesFlight'),
+        between('async function __refreshReminderAfterTaskContextChanged', 'async function manualCheckReminders'),
+        'this.targets = __collectReminderScheduleTargets;',
+    ].join('\n'), context);
+    const read = () => context.__readReminderForDevice(raw.blockId);
+    const ended = await read();
+    assert.deepEqual(reads, ['/api/block/getBlockKramdown'], 'a valid native checkbox read needs no SQL fallback');
+    assert.equal(ended.taskEnded, true);
+    assert.equal(context.targets(ended).length, 0, 'no future device alarm after early one-off completion');
+    marker = '>';
+    const single = await context.readReminderFromResolvedContext({ reminderBlockId: raw.blockId, attrs });
+    assert.equal(single.taskEnded, true, 'a custom completion must also end single-block follow reminders');
+    assert.equal(context.targets(single).length, 0);
+    assert.deepEqual(reads, ['/api/block/getBlockKramdown', '/api/block/getBlockKramdown']);
+    const [listed] = await context.queryAllReminderBlocks(false, { throwOnError: true });
+    assert.equal(listed.taskEnded, true, 'the SQL list and single-block read agree');
+    assert.equal(context.targets(listed).length, 0);
+    sqlRow.reminder_data = 'invalid';
+    assert.equal((await context.queryAllReminderBlocks(false, { throwOnError: true, excludeCompletedTaskBlocks: true })).length, 0,
+        'subscription must exclude custom-completed rows before parsing damaged reminder JSON');
+    sqlRow.reminder_data = attrs['custom-tomato-reminder'];
+    marker = ' ';
+    assert.equal(context.targets(await read()).length, 1, 'reopening should allow the current alarm');
+    kernelCode = -1;
+    assert.equal((await read()).taskEnded, true, 'kernel failure must use the SQL marker');
+    assert.deepEqual(reads.slice(-2), ['/api/block/getBlockKramdown', '/api/query/sql']);
+    kernelCode = 0;
+    await context.__refreshReminderAfterTaskContextChanged(raw.blockId);
+    assert.deepEqual(calls, ['send']);
+    marker = '>';
+    await context.__refreshReminderAfterTaskContextChanged(raw.blockId);
+    assert.deepEqual(calls, ['send', 'cancel:71'], 'a task callback must withdraw the old alarm without a receipt');
+    marker = '/';
+    await context.__refreshReminderAfterTaskContextChanged(raw.blockId);
+    assert.deepEqual(calls, ['send', 'cancel:71', 'send'], 'returning to in progress should restore the alarm');
+    marker = '>';
+    attrs.rule = { enabled: true, type: 'daily', trigger: 'due', anchorDate: due };
+    attrs.state = { pendingNativeDoneReset: true, occurrenceId: 'next', occurrenceCount: 2 };
+    const pending = await read();
+    assert.equal(context.targets(pending).length, 1, 'pending native checkbox reset is not an ended task');
+    pending.excludedOccurrences = [{ date: due, time: '09:00' }];
+    assert.equal(context.targets(pending).length, 1, 'legacy exclusion cannot hide a new same-day round');
+    pending.taskRepeatState.lastAdvancedAt = '2026-09-11T12:00:00.000+08:00';
+    const legacy = pending.excludedOccurrences[0];
+    legacy.excludedAt = '2026-09-11T04:00:01.000Z';
+    assert.equal(context.targets(pending).length, 0, 'a deletion made after the advance stays in force');
+    legacy.excludedAt = '2026-09-11T04:00:00.000Z';
+    assert.equal(context.targets(pending).length, 0, 'inclusive start of the current round');
+    legacy.excludedAt = '2026-09-11T03:59:59.999Z';
+    assert.equal(context.targets(pending).length, 1, 'a deletion before the advance belongs to the previous round');
+    pending.excludedOccurrences[0].taskOccurrenceId = 'next';
+    assert.equal(context.targets(pending).length, 0, 'the current round exclusion is honored');
+}
+
 async function run() {
+    await testFollowDeviceRead();
     let test = harness();
     assert.equal(test.api.next(test.record, new ClockDate('2026-09-11T12:00:00')), null, 'overdue completion recurrence must not silently skip to another cycle');
     assert.equal(dateKey(test.api.last(test.record, new ClockDate('2026-09-11T12:00:00'))), '2026-06-08');
@@ -200,6 +307,26 @@ async function run() {
     test.api.reconcileDraft(test.record, timeEdit);
     assert.equal(timeEdit.repeatState.occurrenceCount, 8, 'editing reminder times must retain the occurrence count');
     assert.equal(timeEdit.repeatState.lastInstanceDue, '2026-10-01', 'editing times must not rewind to the original start');
+    const due = { ...clone(base), trigger: 'due', interval: 'weekly', weekdays: [1, 3],
+        completedOccurrences: [{ date: base.startDate, time: '09:00' }], excludedOccurrences: [{ date: base.startDate, time: '18:00' }] };
+    for (const change of [{ every: 2 }, { interval: 'daily' }, { startDate: '2026-06-10' }, { weekdays: [1, 4] }]) {
+        const changed = { ...clone(due), ...change };
+        test.api.reconcileDraft(due, changed);
+        assert.equal(changed.completedOccurrences.length, 0);
+        assert.equal(changed.excludedOccurrences.length, 0);
+        assert.equal(changed.archivedCompletions[0].date, base.startDate);
+    }
+    const editedTime = { ...clone(due), times: ['09:00', '19:00'] };
+    test.api.reconcileDraft(due, editedTime);
+    assert.equal(editedTime.completedOccurrences.length, 1);
+    const follow = { ...clone(due), repeatMode: 'followTaskRepeat', interval: 'once', taskRepeatRule: { enabled: true, trigger: 'complete' } };
+    const moved = { ...clone(follow), startDate: '2026-10-01' };
+    test.api.reconcileDraft(follow, moved);
+    assert.equal(moved.completedOccurrences.length, 1, 'a task-owned advance preserves old receipts');
+    const detached = { ...clone(follow), repeatMode: 'manual' };
+    test.api.reconcileDraft(follow, detached, [{ dateKey: base.startDate, times: ['09:00', '18:00'], completionId: 'receipt' }]);
+    assert.equal(detached.archivedCompletions[0].completionId, 'receipt');
+    assert.equal(detached.completedOccurrences.length, 0);
     const intervalEdit = { ...clone(test.record), every: 2 };
     test.api.reconcileDraft(test.record, intervalEdit);
     assert.equal(intervalEdit.repeatState.occurrenceCount, 1);
@@ -404,4 +531,43 @@ async function runJournalTests() {
     console.log('standalone reminder sync, skip, retention and privacy tests passed');
 }
 
-run().then(runJournalTests).catch(error => { console.error(error); process.exitCode = 1; });
+async function staleActionsAndArchives() {
+    for (const encrypted of [false, true]) {
+        for (const trigger of ['due', 'complete']) {
+            const data = { ...base, interval: 'daily', trigger, reminderGeneration: 'original' };
+            const files = new Map();
+            const device = journalDevice(files, data, { encrypted });
+            const initial = await device.read();
+            const args = [data.blockId, data.startDate, '09:00', device.action(initial)];
+            assert.equal(await device.mark(...args), true);
+            assert.equal(await device.save({ every: 7 }), true);
+            const before = await device.read();
+            assert.equal(await device.mark(...args), false, 'a stale completion must not modify a new rule');
+            assert.equal(await device.remove(...args), false);
+            assert.equal(await device.undo(...args), false);
+            assert.deepEqual(await device.read(), before);
+            const recent = device.action(before);
+            device.replace({ ...device.raw(), reminderGeneration: 'new' });
+            assert.equal(await device.mark(data.blockId, data.startDate, '18:00', recent), false, 'recreated reminder');
+            device.replace({ ...device.raw(), times: ['10:00'] });
+            assert.equal(await device.mark(data.blockId, data.startDate, '09:00'), false, 'removed time');
+        }
+        const files = new Map();
+        const data = { ...base, interval: 'daily', reminderGeneration: 'first' };
+        const device = journalDevice(files, data, { encrypted });
+        for (const time of data.times) assert.equal(await device.mark(data.blockId, data.startDate, time), true);
+        const due = device.current(await device.read());
+        assert.equal(await device.save({ every: 2 }), true);
+        assert.equal(await device.save({ note: 'a' }), true);
+        const second = journalDevice(files, device.raw(), { encrypted });
+        const read = await second.read();
+        assert.equal(second.current(read), due);
+        assert.equal(read.completedOccurrences.length, 0);
+        const archived = await second.history([read]);
+        assert.equal(archived.length, 2, 'old slots stay visible once after reloading and replaying');
+        assert.ok(archived.every(it => it.archived));
+        assert.equal(await second.mark(data.blockId, due, '09:00', second.action(read)), true);
+        assert.equal((await second.history([await second.read()])).length, 3);
+    }
+}
+run().then(runJournalTests).then(staleActionsAndArchives).catch(error => { console.error(error); process.exitCode = 1; });

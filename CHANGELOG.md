@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.5.3更新内容
+
+- **循环提醒与完成记录**
+  - 「跟随任务」提醒可在「已完成」中查看任务管理器的完成记录。同一期的多个提醒合并为一条，同时显示实际完成时间和原定提醒时间。
+  - 修改独立提醒的循环规则或切换循环模式后，仍可查看最近 30 条完成记录。删除全部「跟随任务」提醒时，保留任务截止日和循环规则。
+- 循环进度改为显示当前期次。修复旧通知误操作新一期提醒、一次性任务提前完成后仍收到提醒的问题。
+- 任务属性同步失败时会自动重试。多次重试未成功时，会提示专注记录已保存。
+
+### English
+
+- **Recurring reminders and completion history**
+  - For **Follow task** reminders, the **Completed** list now includes completions from Task Horizon. Each occurrence shows the actual completion time alongside all scheduled reminder times in one entry.
+  - You can still review the last 30 completions after changing a standalone repeat rule or switching repeat modes. Deleting all **Follow task** reminders keeps the task’s due date and repeat rule.
+- Repeat progress now shows the current occurrence. Fixed old notifications affecting later occurrences and reminders firing after a one-time task was completed early.
+- Failed task updates retry automatically. If retries keep failing, a message confirms that your focus session has been saved.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.5.2更新内容
 
 - **新版历史记录**
@@ -19,9 +38,6 @@
 - **Redesigned Pomodoro settings**
   - General settings are grouped by purpose and device. Preview timeline changes live. Unapplied range and size changes survive tab switches, and you’ll be prompted before discarding them.
 - Improved narrow-screen layouts and timeline animations. Fixed weekly date shifts in some time zones, a missing time indicator after range changes, and alerts playing at zero volume.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.5.1更新内容
 

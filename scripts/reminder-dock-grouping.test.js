@@ -52,9 +52,12 @@ assert.match(renderBlock, /__openReminderDockActionMenu\(refs\.moreBtn/,
 const nameNavigationHandlers = renderBlock.match(/refs\.name\.onclick = \(event\) => \{[\s\S]*?navigateToBlock\(reminder\.blockId\);[\s\S]*?\};/g) || [];
 assert.equal(nameNavigationHandlers.length, 2,
     'unfinished and completed task names must be the only document navigation targets');
-const rowEditHandlers = renderBlock.match(/item\.onclick = \(event\) => \{[\s\S]*?editReminder\(\);[\s\S]*?\};/g) || [];
-assert.equal(rowEditHandlers.length, 2,
-    'unfinished and completed row clicks must open reminder editing');
+const completedStart = renderBlock.indexOf('const updateCompletedItem =');
+assert.ok(completedStart > 0);
+assert.match(renderBlock.slice(0, completedStart), /item\.onclick = \(event\) => \{[\s\S]*?editReminder\(\);/,
+    'unfinished rows must open reminder editing');
+assert.match(renderBlock.slice(completedStart), /const editable = !!entry\.timeKey && !entry\.archived;[\s\S]*?item\.onclick = editable \?[\s\S]*?showReminderDialog\([\s\S]*?occurrenceTimeKey: entry\.timeKey/,
+    'only active completed rows with an explicit time can edit a reminder');
 assert.match(source, /phosphor-icons-core-2\.1\.1\/assets\/bold/,
     'dock icons must document their Phosphor Bold source');
 assert.match(renderBlock, /__createReminderDockIcon\('chevron', 'tomato-reminder-group-chevron'\)/,
@@ -79,6 +82,11 @@ assert.equal(labelContext.getTimeSubLabel({ kind: 'expired', at: new Date(2026, 
     'yesterday reminders must keep their existing relative label');
 assert.equal(labelContext.getTimeSubLabel({ kind: 'expired', at: new Date(2026, 7, 15, 9) }), 'short:2026-08-15',
     'older expired reminders must keep their concrete short date');
+
+for (const [groupKey, dateKey] of [['later', '2026-12-31'], ['year-2027', '2027-01-03'], ['year-2028', '2028-12-31']]) {
+    assert.equal(labelContext.getTimeSubLabel({ kind: 'pending', groupKey, at: new Date(dateKey + 'T09:00:00') }),
+        'short:' + dateKey, 'far-future reminders need a calendar date under the time');
+}
 
 const styleStart = source.indexOf('function ensureReminderDockStyles');
 const styleEnd = source.indexOf('\n    let __reminderDockActionMenu', styleStart);

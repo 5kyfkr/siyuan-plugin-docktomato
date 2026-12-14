@@ -77,9 +77,9 @@ assert.ok(monthCoreStart >= 0 && monthCoreEnd > monthCoreStart, 'Tomato must emb
 vm.runInContext(source.slice(monthCoreStart, monthCoreEnd), context);
 vm.runInContext(source.slice(countStart, countEnd), context);
 vm.runInContext(source.slice(weekdayStart, weekdayEnd), context);
-vm.runInContext(`${source.slice(scheduleStart, scheduleEnd)}\nthis.__test = { __normalizeReminderMaxOccurrences, __normalizeReminderWeekdays, __getReminderCountEndDate, getNextReminderDateTime, __getNextFollowTaskReminderPreviewDateTime };`, context);
+vm.runInContext(`${source.slice(scheduleStart, scheduleEnd)}\nthis.__test = { __normalizeReminderMaxOccurrences, __normalizeReminderWeekdays, __getReminderCountEndDate, getNextReminderDateTime };`, context);
 
-const { __normalizeReminderMaxOccurrences: normalizeMax, __getReminderCountEndDate: getEndDate, __getNextFollowTaskReminderPreviewDateTime: getFollowPreview } = context.__test;
+const { __normalizeReminderMaxOccurrences: normalizeMax, __getReminderCountEndDate: getEndDate, getNextReminderDateTime: nextAt } = context.__test;
 assert.equal(normalizeMax(0), 0);
 assert.equal(normalizeMax(999), 200);
 assert.deepEqual(Array.from(context.__test.__normalizeReminderWeekdays([], '2026-07-20')), [], 'empty weekday selections must remain empty');
@@ -100,7 +100,7 @@ const exhaustedFollow = {
     taskRepeatRule: { enabled: true, type: 'daily', every: 1, maxOccurrences: 3, until: '', anchorDate: '2026-07-18' },
     taskRepeatState: { occurrenceCount: 3 },
 };
-assert.equal(getFollowPreview(exhaustedFollow, new Date('2026-07-18T09:01:00')), null, 'follow preview must stop at the task count limit');
+assert.equal(nextAt(exhaustedFollow, new Date('2026-07-18T09:01:00')), null, 'follow preview must stop at the task count limit');
 
 const weeklyNext = context.__test.getNextReminderDateTime({
     enabled: true,
@@ -139,10 +139,10 @@ assert.equal(sameDay.getHours(), 18, 'later reminder times must remain on the sa
 assert.equal(getEndDate({ ...monthReminder, every: 1, startDate: '2026-01-31', monthDays: [31, -1] }, 3), '2026-03-31');
 assert.equal(getEndDate({ ...monthReminder, every: 1, startDate: '2026-01-31', monthDays: [31] }, 3), '2026-05-31');
 const followMonthly = { ...monthReminder, interval: 'once', repeatMode: 'followTaskRepeat', taskCompletionTime: '2026-09-10', taskRepeatRule: { enabled: true, type: 'monthly', every: 2, monthDays: [10, 11], monthlyMode: 'date', calendarMode: 'solar', anchorDate: '2026-09-10' } };
-assert.equal(normalizeDateKey(getFollowPreview(followMonthly, new Date('2026-09-10T19:00:00'))), '2026-09-11');
+assert.equal(nextAt(followMonthly, new Date('2026-09-10T19:00:00')), null);
 const limitedFollowMonthly = { ...followMonthly, taskRepeatRule: { ...followMonthly.taskRepeatRule, maxOccurrences: 2 }, taskRepeatState: { occurrenceCount: 1 } };
-assert.equal(normalizeDateKey(getFollowPreview(limitedFollowMonthly, new Date('2026-09-10T19:00:00'))), '2026-09-11');
-assert.equal(getFollowPreview(limitedFollowMonthly, new Date('2026-09-11T19:00:00')), null, 'monthly follow preview must not advance beyond the remaining count');
+assert.equal(nextAt(limitedFollowMonthly, new Date('2026-09-10T19:00:00')), null);
+assert.equal(nextAt(limitedFollowMonthly, new Date('2026-09-11T19:00:00')), null, 'monthly follow preview must not advance beyond the remaining count');
 context.__isReminderOccurrenceBeforeScheduleEffectiveAt = () => false;
 const lastStart = source.indexOf('const __getLastDueReminderDateTime =');
 const lastEnd = source.indexOf('const __getSessionNotifiedSet =', lastStart);
@@ -167,7 +167,6 @@ for (const [fields, after, expected] of [
     const checkin = { ...followMonthly, times: ['09:00'], taskRepeatRule: { enabled: true, trigger: 'checkin', anchorDate: '2026-09-28', ...fields }, taskRepeatState: { occurrenceCount: 200 } };
     const at = new Date(`${after}T19:00:00`);
     assert.equal(normalizeDateKey(context.__test.getNextReminderDateTime(checkin, at)), expected, `check-in reminders progress without completion: ${fields.type}`);
-    assert.equal(normalizeDateKey(getFollowPreview(checkin, at)), expected);
     assert.equal(normalizeDateKey(context.getLastMonthly(checkin, new Date(`${expected}T10:00:00`))), expected);
 }
 const singleCheckin = { ...followMonthly, times: ['09:00'], taskRepeatRule: { enabled: true, trigger: 'checkin', type: 'weekly', every: 1, weekdays: [3, 5], anchorDate: '2026-09-28', maxOccurrences: 1 } };

@@ -66,16 +66,25 @@ assert.match(subscriptionBlock, /getNextReminderDateTime\(subscriptionReminder, 
 assert.match(subscriptionBlock, /stableIdentity/, 'follow-task current occurrences must expose a stable ICS identity');
 assert.match(subscriptionBlock, /truncated:\s*true/, 'subscription projection must report truncation instead of silently dropping instances');
 assert.match(source, /tomato-reminder-updated/, 'reminder writes must notify the calendar subscription publisher');
-assert.match(source, /const __isCompletedReminderTaskBlockRow[\s\S]*?\^\[xX\]\$/, 'completed task rows must be recognized before malformed reminder JSON is parsed');
-
 const completedRowStart = source.indexOf('const __isCompletedReminderTaskBlockRow =');
 const completedRowEnd = source.indexOf('\n    const __sanitizeReminderData', completedRowStart);
 assert.ok(completedRowStart >= 0 && completedRowEnd > completedRowStart, 'completed task row guard must remain extractable');
 const completedRowContext = vm.createContext({ __parseReminderTaskRepeatRule: value => value || null });
 vm.runInContext(`${source.slice(completedRowStart, completedRowEnd)}\nthis.isCompletedRow = __isCompletedReminderTaskBlockRow;`, completedRowContext);
-assert.equal(completedRowContext.isCompletedRow({ type: 'i', markdown: '- [X] 已完成任务' }), true);
-assert.equal(completedRowContext.isCompletedRow({ type: 'i', markdown: '- [ ] 未完成任务' }), false);
-assert.equal(completedRowContext.isCompletedRow({ type: 'p', markdown: '- [X] 普通段落' }), false);
+const isDone = (markdown, type = 'i') => completedRowContext.isCompletedRow({ type, markdown });
+for (const markdown of ['- [X] done', '* [x] done', '+ [>] custom', '  2) {: id="task"} [!] custom', '1.[?] custom']) {
+    assert.equal(isDone(markdown), true, markdown);
+}
+for (const markdown of ['- [ ] open', '- [/] ongoing', '- [-] dropped', '- [] empty', '- [[] invalid', '- [✓] invalid', '- [xx] invalid',
+    '- title [>]', '- [ ] parent\n    - [>] child', 'title\n- [x] child']) {
+    assert.equal(isDone(markdown), false, markdown);
+}
+assert.equal(isDone('- [>] paragraph', 'p'), false);
+const statusBridge = { capabilities: { isTaskMarkdownDone: true }, isTaskMarkdownDone: markdown => markdown === '- [X] done' };
+completedRowContext.getTaskHorizonSharedApi = () => ({ reminderBridge: statusBridge });
+assert.equal(isDone('- [>] custom'), false, 'the Task Horizon compatibility setting overrides the fallback');
+assert.equal(isDone('- [X] done'), true);
+assert.equal(isDone('- [X] done', 'p'), false);
 
 const clearStart = source.indexOf('const __clearFollowTaskReminderDraft = async');
 const clearEnd = source.indexOf('\n    const __saveReminderDraft', clearStart);
@@ -97,7 +106,7 @@ assert.ok(deleteBlock.indexOf('__clearFollowTaskReminderDraft(') < deleteBlock.i
         __getReminderRepeatMode: (value) => value?.repeatMode || 'manual',
         getTaskHorizonSharedApi: () => ({
             reminderBridge: {
-                version: 2,
+                version: 5, capabilities: { taskOwnsRepeatSchedule: true },
                 clearFollowDraft: async (payload) => {
                     followClearCalls += 1;
                     return { ok: true, changed: true, payload };
@@ -124,6 +133,8 @@ assert.ok(deleteBlock.indexOf('__clearFollowTaskReminderDraft(') < deleteBlock.i
     const context = vm.createContext({
         Date,
         REMINDER_REPEAT_MODE_MANUAL: 'manual',
+        REMINDER_REPEAT_MODE_FOLLOW_TASK: 'followTaskRepeat',
+        __matchesReminderAction: () => true, __isScheduledReminderSlot: () => true, __getReminderExcludedSet: () => new Set(),
         __withReminderOccurrenceMutation: (_blockId, run) => run(),
         __getReminderRepeatMode: (value) => value.repeatMode || 'manual',
         __isFollowTaskCheckinReminder: () => false,

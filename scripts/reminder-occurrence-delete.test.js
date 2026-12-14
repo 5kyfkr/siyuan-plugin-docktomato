@@ -39,6 +39,9 @@ const deleteContext = vm.createContext({
     Date,
     __withReminderOccurrenceMutation: (_blockId, run) => run(),
     __advanceReminderCompletionCycle: () => {},
+    __matchesReminderAction: () => true, __isScheduledReminderSlot: () => true,
+    __getReminderCompletedSet: () => new Set(), __getReminderRepeatMode: () => 'manual',
+    REMINDER_REPEAT_MODE_FOLLOW_TASK: 'followTaskRepeat',
     __reminderOccurrenceKey: (dateKey, timeKey) => `${dateKey} ${timeKey}`,
     __getReminderExcludedSet: suppressionContext.__test.__getReminderExcludedSet,
     getBlockReminder: async () => storedReminder,
@@ -99,6 +102,10 @@ assert.deepEqual(
     { dateKey: '2026-07-20', timeKey: '09:30' },
     'editor deletion without dock context must resolve the nearest scheduled occurrence',
 );
+
+assert.equal(resolveContext.resolveOccurrence({}, { dateKey: '2026-07-18', timeKey: '' }), null,
+    'an incomplete explicit target must not fall back to a different occurrence');
+assert.equal(resolveContext.resolveOccurrence({}, { timeKey: '09:00' }), null);
 
 const dockDeleteStart = source.indexOf('const deleteReminder = async () => {');
 const dockDeleteEnd = source.indexOf('\n            refs.moreBtn.onclick', dockDeleteStart);

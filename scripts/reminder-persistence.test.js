@@ -33,7 +33,7 @@ const context = vm.createContext({
         if (url === '/api/attr/getBlockAttrs') {
             const value = { ...attrs };
             if (readMismatch) value['custom-tomato-reminder'] = 'stale';
-            return { ok: readCode === 0, data: { code: readCode, data: value } };
+            return { ok: true, data: { code: readCode, data: value } };
         }
         throw new Error(`unexpected request: ${url}`);
     },
@@ -46,6 +46,7 @@ const context = vm.createContext({
 
 vm.runInContext([
     'const __tomatoAttrWriteTails = new Map();',
+    between('async function getTomatoBlockAttrs(', 'const TOMATO_TASK_DURATION_APPLIED_ATTR'),
     between('function withTomatoAttrWriteLock(', '\n    function withTomatoTaskAttrLock('),
     between('async function flushReminderTransaction()', 'async function saveBlockReminder('),
     'this.api = { lock: withTomatoAttrWriteLock, persist: persistReminderAttrsAndVerify };',

@@ -184,8 +184,7 @@ for (const outcome of ['success', 'duplicate', 'failure', 'rejection']) {
         let toast;
         const context = vm.createContext({
             refs, item, reminder: { blockId: 'independent' }, dateKey: '2026-12-04', timeKey: '22:00',
-            __getFollowTaskOccurrenceId: () => '',
-            __getReminderScheduleSignature: () => '',
+            __getReminderActionContext: () => ({}),
             __markReminderOccurrenceCompleted: (_id, _date, _time, { onDuplicateCompletion }) => {
                 calls.push('complete');
                 if (outcome === 'duplicate') onDuplicateCompletion();

@@ -130,8 +130,7 @@ class FakeElement {
         __setReminderDockIcon: target => { target.textContent = '✓'; },
         REMINDER_REPEAT_MODE_FOLLOW_TASK: 'followTaskRepeat',
         __getReminderRepeatMode: reminder => reminder.repeatMode || 'manual',
-        __getFollowTaskOccurrenceId: () => 'captured-round',
-        __getReminderScheduleSignature: () => 'captured-schedule',
+        __getReminderActionContext: () => ({ taskOccurrenceId: 'captured-round', scheduleSignature: 'captured-schedule' }),
         __markReminderOccurrenceCompleted: async (...args) => {
             completionCalls.push(args);
             if (duplicateCompletion) args[3].onDuplicateCompletion();

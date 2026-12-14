@@ -70,6 +70,7 @@ assert.equal(context.api.isCheckinDate({ ...reminder, taskRepeatRule: { ...remin
 assert.equal(nextKey({ ...reminder, taskRepeatRule: { ...reminder.taskRepeatRule, maxOccurrences: 10, until: '2026-09-30' } }, '2026-10-01T00:00:00'), '', 'an earlier end date must still apply');
 const checkedBlock = { type: 'i', markdown: '- [X] Habit', task_repeat_rule: reminder.taskRepeatRule };
 assert.equal(context.api.isCompletedRow(checkedBlock), false, 'today checked note must retain later check-in reminders');
+assert.equal(context.api.isCompletedRow({ ...checkedBlock, markdown: '- [>] Habit' }), false, 'a custom check-in marker keeps later reminders');
 assert.equal(context.api.isCompletedRow({ ...checkedBlock, task_repeat_rule: null }), true, 'ordinary completed tasks stay excluded');
 assert.equal(context.api.isCompletedRow({ ...checkedBlock, task_repeat_rule: { ...reminder.taskRepeatRule, enabled: false } }), true);
 context.__normalizeReminderRepeatMode = value => value;
@@ -99,7 +100,7 @@ context.resolveReminderTaskAttrContext = async () => ({ taskId: 'habit' });
 context.__withReminderOccurrenceMutation = (_id, run) => run();
 context.getBlockReminder = async () => reminder;
 context.saveBlockReminder = () => { throw new Error('check-in must not duplicate completion history in reminder storage'); };
-vm.runInContext(arrow('__setFollowTaskReminderCheckin') + arrow('__markReminderOccurrenceCompleted') + arrow('__unmarkReminderOccurrenceCompleted') +
+vm.runInContext(between('    const __reminderBinding =', '    const __advanceReminderCompletionCycle =') + arrow('__setFollowTaskReminderCheckin') + arrow('__markReminderOccurrenceCompleted') + arrow('__unmarkReminderOccurrenceCompleted') +
     '\nthis.api.mark = __markReminderOccurrenceCompleted; this.api.undo = __unmarkReminderOccurrenceCompleted;', context);
 (async () => {
     assert.equal(await context.api.mark('habit', '2026-09-28', '09:00'), true);
