@@ -6,6 +6,16 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
+## 2.5.4 Release notes
+
+- **Faster startup and live refresh**
+  - Settings, reminders, background playlists, and history now refresh in place when their files change, without reloading the plugin, so startup loading is faster.
+  - Open dialogs and unsaved local edits are kept, and timer sync applies only newer remote state.
+- Fixed enabling sync after starting with it off, and stale reminder settings after saving.
+
+<details>
+<summary>Previous updates (click to expand)</summary>
+
 ## 2.5.3 Release notes
 
 - **Recurring reminders and completion history**
@@ -13,9 +23,6 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
   - You can still review the last 30 completions after changing a standalone repeat rule or switching repeat modes. Deleting all **Follow task** reminders keeps the task’s due date and repeat rule.
 - Repeat progress now shows the current occurrence. Fixed old notifications affecting later occurrences and reminders firing after a one-time task was completed early.
 - Failed task updates retry automatically. If retries keep failing, a message confirms that your focus session has been saved.
-
-<details>
-<summary>Previous updates (click to expand)</summary>
 
 ## 2.5.2 Release notes
 

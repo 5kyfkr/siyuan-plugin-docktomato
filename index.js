@@ -457,14 +457,15 @@ const ensureDir = async (path) => {
     return false;
 };
 
-const loadMainSettings = async () => {
+const loadMainSettings = async (fallback = DEFAULT_MAIN_SETTINGS, signal) => {
     try {
-        const text = await fetchText("/api/file/getFile", { path: MAIN_SETTINGS_PATH });
-        if (!text || !text.trim()) return { ...DEFAULT_MAIN_SETTINGS };
+        const text = await fetchText("/api/file/getFile", { path: MAIN_SETTINGS_PATH }, { signal });
+        if (!text || !text.trim()) return { ...fallback };
         const parsed = JSON.parse(text);
+        if (parsed?.code && parsed.msg) return { ...fallback };
         return sanitizeMainSettings(parsed);
     } catch (e) {
-        return { ...DEFAULT_MAIN_SETTINGS };
+        return { ...fallback };
     }
 };
 
@@ -1321,6 +1322,34 @@ module.exports = class TomatoTimerPlugin extends Plugin {
         this._registerReminderDock("onload");
     }
 
+    // 数据变更只刷新当前实例。定时合并通知，不占用思源的插件生命周期队列。
+    onDataChanged(reason) {
+        if (this._isUnloaded || globalThis.__tomatoPluginInstance !== this) return;
+        this._pendingDataChange = reason || "storage";
+        if (this._dataChangeTimer != null || this._dataChangeRunning) return;
+        this._dataChangeTimer = setTimeout(async () => {
+            this._dataChangeTimer = null;
+            const signal = this._scriptController?.signal;
+            const runtime = globalThis.__dockTomato;
+            if (this._isUnloaded || signal?.aborted || globalThis.__tomatoPluginInstance !== this) return;
+            const source = this._pendingDataChange;
+            this._pendingDataChange = null;
+            this._dataChangeRunning = true;
+            try {
+                const previous = globalThis.__dockTomatoMainSettings;
+                const settings = await loadMainSettings(previous, signal);
+                if (this._isUnloaded || signal?.aborted || globalThis.__tomatoPluginInstance !== this) return;
+                if (previous === globalThis.__dockTomatoMainSettings) globalThis.__dockTomatoMainSettings = settings;
+                await runtime?.refreshSyncedData?.(signal);
+            } catch (error) {
+                if (!signal?.aborted) console.warn("[tomato] data refresh failed", source, error);
+            } finally {
+                this._dataChangeRunning = false;
+                if (this._pendingDataChange) this.onDataChanged(this._pendingDataChange);
+            }
+        }, 350);
+    }
+
     onLayoutReady() {
         try {
             if (!this._reminderDockAdded) {
@@ -1333,6 +1362,9 @@ module.exports = class TomatoTimerPlugin extends Plugin {
 
     onunload() {
         this._isUnloaded = true;
+        clearTimeout(this._dataChangeTimer);
+        this._dataChangeTimer = null;
+        this._pendingDataChange = null;
         this._scriptController?.abort();
         tomatoStatsStartupGeneration += 1;
         // 清理定时器和事件监听器

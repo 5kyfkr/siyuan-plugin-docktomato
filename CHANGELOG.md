@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.5.4更新内容
+
+- **优化番茄钟启动加载**
+  - 设置、提醒、背景音播放列表和历史记录变化时直接在当前实例刷新，无需重载插件，启动和数据更新更快。
+  - 保留正在编辑的内容和未保存的本地修改，计时同步仅采用较新的云端状态。
+- 修复启动时关闭同步、之后再开启不生效的问题，以及保存提醒设置后仍使用旧缓存的问题。
+
+### English
+
+- **Faster startup and live refresh**
+  - Settings, reminders, background playlists, and history now refresh in place when their files change, without reloading the plugin, so startup loading is faster.
+  - Open dialogs and unsaved local edits are kept, and timer sync applies only newer remote state.
+- Fixed enabling sync after starting with it off, and stale reminder settings after saving.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.5.3更新内容
 
 - **循环提醒与完成记录**
@@ -15,9 +32,6 @@
   - You can still review the last 30 completions after changing a standalone repeat rule or switching repeat modes. Deleting all **Follow task** reminders keeps the task’s due date and repeat rule.
 - Repeat progress now shows the current occurrence. Fixed old notifications affecting later occurrences and reminders firing after a one-time task was completed early.
 - Failed task updates retry automatically. If retries keep failing, a message confirms that your focus session has been saved.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.5.2更新内容
 

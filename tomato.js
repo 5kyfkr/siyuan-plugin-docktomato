@@ -11,6 +11,7 @@
     globalThis.__TomatoTimerLoaded = true;
     let __tomatoDestroyed = false;
     let __tomatoInitPromise = null;
+    let lastSyncedHistoryIdentity = null;
     let __tomatoTimerReady = false;
 
     // Inline timer icons. Tomato: hand-drawn from the approved Icons8 iOS reference
@@ -1022,6 +1023,7 @@
     };
 
     globalThis.__dockTomato = {
+        refreshSyncedData,
         openSettings: () => showSettingsDialog(),
         openFocusSettings: () => showFocusTimeSettingsDialog(),
         openTimelineSettings: () => showTimelineSettingsDialog(),
@@ -1458,7 +1460,7 @@
 
     async function __tomatoGetFileText(path, options = {}) {
         const key = String(path ?? '');
-        if (__tomatoFileTextCache.has(key)) {
+        if (!options.fresh && __tomatoFileTextCache.has(key)) {
             return __tomatoFileTextCache.get(key);
         }
         try {
@@ -1484,7 +1486,7 @@
                 }
             } catch (e) {}
             const v = { exists: true, available: true, text: text ?? '' };
-            __tomatoFileTextCache.set(key, v);
+            if (!options.fresh) __tomatoFileTextCache.set(key, v);
             return v;
         } catch (e) {
             return { exists: false, available: false, text: '' };
@@ -2077,13 +2079,14 @@
             return { state: cloneSyncState(this.localState), restored: stateRestored };
         },
         
-        async loadFromCloud() {
+        async loadFromCloud(signal) {
             try {
                 Logger.info('🔄 SyncManager: 尝试从云端加载状态，路径:', SYNC_FILE_PATH);
                 let response = await fetch('/api/file/getFile', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ path: SYNC_FILE_PATH }),
+                    signal,
                 });
                 Logger.info('🔄 SyncManager: 云端响应状态:', response.status, response.ok);
                 
@@ -3062,6 +3065,106 @@
         } catch (e) {}
     }
 
+    // 思源只通知插件名，不提供文件列表。仅读小文件，历史分片仍由可见视图按需加载。
+    async function refreshSyncedData(signal) {
+        if (__tomatoDestroyed || signal?.aborted) return;
+        if (!__tomatoInitPromise) {
+            invalidateAllFileReadCache();
+            return; // 首次注入会读取合并后的数据，不再启动第二个初始化流程。
+        }
+        await __tomatoInitPromise;
+        if (__tomatoDestroyed || signal?.aborted || !__tomatoTimerReady) return;
+
+        const readChange = async (path, dialogId) => {
+            if (__tomatoFileWriteQueues.has(path) || document.getElementById(dialogId)) return null;
+            const previous = __tomatoFileTextCache.get(path);
+            const file = await __tomatoGetFileText(path, { signal, fresh: true });
+            if (!file.exists || previous?.text === file.text) return null;
+            const value = safeJsonParse(file.text);
+            if (!value || typeof value !== 'object') return null;
+            if (path === WORK_BACKGROUND_PLAYLIST_PATH ? !Array.isArray(value) : Array.isArray(value)) return null;
+            if (path === FOCUS_TIME_SETTINGS_PATH && !Array.isArray(value.groups)) return null;
+            // 读取期间若本机正在保存、已刷新或开始编辑，就不再套用这份快照。
+            return () => {
+                if (__tomatoFileWriteQueues.has(path) || document.getElementById(dialogId)
+                    || __tomatoFileTextCache.get(path) !== previous) return null;
+                __tomatoFileTextCache.set(path, file);
+                return value;
+            };
+        };
+        const [settings, focus, playlist, reminders, indexFile] = await Promise.all([
+            readChange(SETTINGS_FILE_PATH, 'tomato-settings-dialog'),
+            readChange(FOCUS_TIME_SETTINGS_PATH, 'tomy-focus-time-settings-dialog'),
+            readChange(WORK_BACKGROUND_PLAYLIST_PATH, 'tomato-settings-dialog'),
+            readChange(REMINDER_SETTINGS_PATH, 'tomato-reminder-settings-dialog'),
+            __tomatoGetFileText(HISTORY_INDEX_FILE_PATH, { signal, fresh: true }),
+        ]);
+        if (__tomatoDestroyed || signal?.aborted) return;
+
+        // 不走启动迁移、自动修复、播放列表补写等路径，避免收到变更通知后再次写回。
+        const shared = settings?.();
+        const sharedFocus = focus?.();
+        const sharedPlaylist = playlist?.();
+        if (shared || sharedPlaylist) {
+            const wasSyncing = isSyncEnabled();
+            const previousMinutes = __getDefaultTomatoTimeMinutes();
+            const backup = readWorkBackgroundPlaylistBackup();
+            const tracks = backup?.pending ? backup.playlist : sharedPlaylist || audioSettings?.workBackgroundPlaylist;
+            if (shared) userSettings = { ...userSettings, ...shared };
+            ensureUserSettings();
+            if (tracks) userSettings.audioSettings = { ...userSettings.audioSettings, workBackgroundPlaylist: tracks };
+            audioSettings = ensureAudioSettingsDefaults();
+            if (wasSyncing !== isSyncEnabled()) {
+                if (isSyncEnabled()) SyncManager.startPolling();
+                else SyncManager.stopPolling();
+            }
+            if (previousMinutes !== __getDefaultTomatoTimeMinutes()) {
+                const minutes = __publishTomatoDefaultDuration('sync');
+                if (!isRunning && !isTimerPaused && timerMode === 'countdown') {
+                    currentDuration = minutes;
+                    remainingSeconds = minutes * 60;
+                }
+            }
+            __publishTomatoFocusModeState();
+            refreshDockTomatoFocusAPI();
+            applyFocusModeDimOpacity();
+            if (!isMobileDevice()) applyDesktopStatusBarTimerVisibility();
+        }
+        if (sharedFocus) focusTimeSettings = sharedFocus;
+        const sharedReminders = reminders?.();
+        const previousInterval = reminderSettings.checkInterval;
+        if (sharedReminders) reminderSettings = { ...DEFAULT_REMINDER_SETTINGS, ...sharedReminders };
+        if (!isRemindersGloballyEnabled() || !reminderSettings.enabled) {
+            if (reminderCheckTimer) stopReminderCheck();
+        } else if (!reminderCheckTimer || previousInterval !== reminderSettings.checkInterval) {
+            startReminderCheck();
+        }
+        if (sharedReminders && isRemindersGloballyEnabled()) refreshReminderDockPanel();
+
+        const index = indexFile.exists ? safeJsonParse(indexFile.text) : null;
+        const identity = index?.shards ? historyIndexIdentity(index) : null;
+        const historyChanged = identity !== null && identity !== lastSyncedHistoryIdentity;
+        if (historyChanged) {
+            lastSyncedHistoryIdentity = identity;
+            invalidateHistoryReadCache();
+            markTimelineHistoryDirty();
+            notifyHistoryRecordsChanged('sync');
+        }
+        if (shared) startTimelineLoop();
+        if (shared || sharedFocus) updateDisplay(true);
+        if (historyChanged || shared || sharedFocus) {
+            updateTimelineBar(true);
+            await refreshHistoryDialogIfOpen({ reloadSettings: false });
+        }
+
+        // poll() 会在读到旧版本时回写。这里仅接收比本机最新已提交事务更新的状态。
+        if (__tomatoDestroyed || signal?.aborted || !isSyncEnabled()) return;
+        const remote = await SyncManager.loadFromCloud(signal);
+        await TransitionExecutor._tail;
+        if (__tomatoDestroyed || signal?.aborted || !isSyncEnabled()) return;
+        if (shouldAcceptRemoteSyncState(remote, SyncManager.getState())) await SyncManager.applyRemote(remote);
+    }
+
     async function softReloadOnResume(options = {}) {
         if (__tomatoDestroyed) return;
         const longGap = options?.longGap === true;
@@ -3074,15 +3177,17 @@
         try { await loadFocusTimeSettings(); } catch (e) {}
     }
 
-    async function refreshHistoryDialogIfOpen() {
+    async function refreshHistoryDialogIfOpen({ reloadSettings = true } = {}) {
         if (__tomatoDestroyed) return;
         const dialog = document.getElementById('tomy-tomato-history-dialog');
         const contentArea = document.getElementById('tomy-tomato-history-content');
         if (!dialog || !contentArea) return;
-        if (!historyState) return;
+        if (!historyState || (!reloadSettings && historyState.disposeEditor)) return;
 
-        try { await loadUserSettings(); } catch (e) {}
-        try { await loadFocusTimeSettings(); } catch (e) {}
+        if (reloadSettings) {
+            try { await loadUserSettings(); } catch (e) {}
+            try { await loadFocusTimeSettings(); } catch (e) {}
+        }
 
         let allRecords = [];
         try {
@@ -3093,7 +3198,7 @@
             return;
         }
 
-        if (!dialog.isConnected) return;
+        if (__tomatoDestroyed || !dialog.isConnected || (!reloadSettings && historyState.disposeEditor)) return;
         historyState.allRecords = allRecords;
         historyState.filteredRecords = filterVisibleHistory(allRecords);
         historyState.dateList = buildHistoryDateList(historyState.filteredRecords);
@@ -6603,7 +6708,7 @@
             recordCount += Math.max(0, Number(meta?.count) || 0);
             maxEndMs = Math.max(maxEndMs, Date.parse(String(meta?.maxEnd || '')) || 0);
         });
-        return { recordCount, maxEndMs };
+        return { recordCount, maxEndMs, identity: historyIndexIdentity(index) };
     }
 
     async function loadHistoryRecords(options = {}) {
@@ -37650,6 +37755,7 @@ window.__setTomatoFloatState = function (payload) {
             let historySummary = { recordCount: 0, maxEndMs: 0 };
             try {
                 historySummary = await getHistoryStoreSummary();
+                lastSyncedHistoryIdentity = historySummary.identity || null;
             } catch (e) {
                 Logger.warn('🍅 历史记录暂时不可用，计时器继续初始化:', e);
             }
@@ -37657,10 +37763,12 @@ window.__setTomatoFloatState = function (payload) {
             window.showPage = showPage;
             
             // ========== 多端同步：初始化同步管理器 ==========
-            if (isSyncEnabled()) {
+            // 启动时关闭了同步，也要允许后续设置变更启用同一个状态处理器。
+            {
                 let lastSyncedRemainingSeconds = null;
 
                 const handleStateChange = async (newState) => {
+                    if (__tomatoDestroyed || !isSyncEnabled()) return;
                     if (!__tomatoTimerReady) { syncState = newState; return; }
                     const now = Date.now();
 
@@ -37701,7 +37809,7 @@ window.__setTomatoFloatState = function (payload) {
                                 try { markTimelineHistoryDirty(); } catch (e) {}
                                 try { updateTimelineBar(true); } catch (e) {}
                             }
-                            refreshHistoryDialogIfOpen();
+                            refreshHistoryDialogIfOpen({ reloadSettings: false });
                             const lastSyncAt = handleStateChange._lastHistorySiyuanSyncAt || 0;
                             // 🔧 修复：移除重复的 triggerSiyuanSync 调用，避免与 saveToCloud 中的 500ms 延迟触发冲突
                             // 同步由 saveToCloud 中的 triggerSiyuanSync 处理，这里只记录日志
@@ -38056,7 +38164,10 @@ window.__setTomatoFloatState = function (payload) {
                 try { maybeRefreshHistoryFromRemote(); } catch (e) {}
             };
             
-            const initResult = await SyncManager.init(syncState, handleStateChange);
+                SyncManager.onStateChange = handleStateChange;
+            }
+            if (isSyncEnabled()) {
+            const initResult = await SyncManager.init(syncState, SyncManager.onStateChange);
             Logger.info('🔄 SyncManager 初始化完成', {
                 restored: initResult.restored,
                 status: initResult.state.status,
@@ -41573,6 +41684,7 @@ window.__setTomatoFloatState = function (payload) {
                     rawHadDockTodayOnly = Object.prototype.hasOwnProperty.call(settings, 'dockTodayOnly');
                     rawHadDockView = Object.prototype.hasOwnProperty.call(settings, 'dockView');
                     reminderSettings = { ...DEFAULT_REMINDER_SETTINGS, ...settings };
+                    __tomatoFileTextCache.set(REMINDER_SETTINGS_PATH, { exists: true, available: true, text });
                 }
             }
         } catch (e) {
@@ -41619,6 +41731,7 @@ window.__setTomatoFloatState = function (payload) {
             formData.append('file', new Blob([JSON.stringify(reminderSettings, null, 2)], { type: 'application/json' }));
             const response = await fetch('/api/file/putFile', { method: 'POST', body: formData });
             const result = await response.json();
+            if (result.code === 0) __tomatoFileTextCache.delete(REMINDER_SETTINGS_PATH);
             return result.code === 0;
         } catch (e) {
             Logger.error('保存提醒设置失败:', e);
