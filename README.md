@@ -6,15 +6,22 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
+## 2.5.5 Release notes
+
+- **New daily goal progress ring**
+  - The desktop status bar now shows a ring next to the timer by default. It closes and displays a check mark when you reach your goal. To hide the ring, choose **General → Desktop → Daily goal in the status bar → On hover only**.
+  - In either mode, hover over the timer to see a progress bar, focus hours (e.g. 1.5 of 3 hours), and a percentage that can exceed 100%.
+- The status bar and History now calculate daily progress the same way. Fixed rounding that could show 100% before you reached your goal.
+
+<details>
+<summary>Previous updates (click to expand)</summary>
+
 ## 2.5.4 Release notes
 
 - **Faster startup and live refresh**
   - Settings, reminders, background playlists, and history now refresh in place when their files change, without reloading the plugin, so startup loading is faster.
   - Open dialogs and unsaved local edits are kept, and timer sync applies only newer remote state.
 - Fixed enabling sync after starting with it off, and stale reminder settings after saving.
-
-<details>
-<summary>Previous updates (click to expand)</summary>
 
 ## 2.5.3 Release notes
 
@@ -149,6 +156,8 @@ The choice is saved in synchronized plugin settings and shared across devices. F
 2. Choose a Pomodoro duration, a focus stopwatch, or a break. Set default durations and quick presets under **General → Timers**.
 3. Pause, resume, or finish from the timer controls. Record a distraction when needed; extending a Pomodoro by one minute is configurable.
 4. Use a block or database menu to start a timer linked to a task.
+
+The ring next to the timer tracks today's recorded Pomodoro and stopwatch time. To change the default 3-hour goal, open **View history → Display preferences → Focus goal (hours)**. To see progress only when hovering over the timer, choose **General → Desktop → Daily goal in the status bar → On hover only**.
 
 Desktop settings control the floating window's visibility, style, color mode, opacity, and size. Mobile provides a draggable floating timer. Closing a floating window keeps the timer running.
 

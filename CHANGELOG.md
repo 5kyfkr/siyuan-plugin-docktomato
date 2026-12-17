@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.5.5更新内容
+
+- **新增今日目标进度圆环**
+  - 桌面底栏默认在计时旁显示今日专注进度，达标后圆环闭合并显示对勾。可在「通用 → 桌面端 → 底栏今日目标进度」切换为「仅悬浮显示」。
+  - 两种模式下，鼠标移到时间上都能看到进度条、完成百分比和专注时长（如 1.5 小时 / 目标 3 小时）。超额完成时仍显示实际百分比。
+- 底栏与历史记录的今日目标统计保持一致，修复未达标时因四舍五入提前显示 100% 的问题。
+
+### English
+
+- **New daily goal progress ring**
+  - The desktop status bar now shows a ring next to the timer by default. It closes and displays a check mark when you reach your goal. To hide the ring, choose **General → Desktop → Daily goal in the status bar → On hover only**.
+  - In either mode, hover over the timer to see a progress bar, focus hours (e.g. 1.5 of 3 hours), and a percentage that can exceed 100%.
+- The status bar and History now calculate daily progress the same way. Fixed rounding that could show 100% before you reached your goal.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.5.4更新内容
 
 - **优化番茄钟启动加载**
@@ -13,9 +30,6 @@
   - Settings, reminders, background playlists, and history now refresh in place when their files change, without reloading the plugin, so startup loading is faster.
   - Open dialogs and unsaved local edits are kept, and timer sync applies only newer remote state.
 - Fixed enabling sync after starting with it off, and stale reminder settings after saving.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.5.3更新内容
 

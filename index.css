@@ -37,6 +37,28 @@ pointer-events: auto !important;
 }
 }
 
+/* Desktop status bar: today's recorded focus, independent of the active timer. */
+#siyuan-tomato-timer [data-tomato-role="time"] .tomato-ui-time-value { font-style:normal }
+.tomato-goal-ring, #tomy-tomato-tooltip { --goal-meter:#149a82; --goal-text:#087a68; --goal-track:#e5eaf0 }
+:root[data-theme-mode="dark"] :is(.tomato-goal-ring, #tomy-tomato-tooltip) {
+    --goal-meter:#49cbb0; --goal-text:#60d6bf; --goal-track:#414753;
+}
+.tomato-goal-ring { order:1; flex:none; width:14px; height:14px; margin-left:2px; color:var(--goal-meter) }
+.tomato-goal-ring[hidden], .tomato-goal-ring:not(.is-done) path { display:none !important }
+.tomato-goal-ring svg { display:block; width:100%; height:100%; fill:none }
+.tomato-goal-track { stroke:var(--b3-theme-on-surface,#606b7b); opacity:.23 }
+#tomy-tomato-tooltip {
+    position:fixed; z-index:2147483647; pointer-events:none; box-sizing:border-box; width:max-content;
+    min-width:min(211px,100vw - 16px); max-width:calc(100vw - 16px); padding:9px 12px 11px;
+    border:1px solid var(--b3-border-color,#e0e0e0); border-radius:7px; box-shadow:0 2px 8px #0002;
+    background:var(--b3-theme-background,#fff); color:var(--b3-theme-on-background,#333);
+    font-size:12px; font-weight:500; line-height:17px; font-variant-numeric:tabular-nums;
+}
+.tomato-goal-summary { display:flex; align-items:center; justify-content:space-between; gap:16px }
+.tomato-goal-summary b { font-size:13px; color:var(--goal-text) }
+.tomato-goal-bar { height:5px; background:var(--goal-track); border-radius:4px; margin-top:7px; overflow:hidden }
+.tomato-goal-bar span { display:block; height:100%; border-radius:inherit; background:var(--goal-meter) }
+
 /* History */
 #tomy-tomato-history-backdrop { position:fixed; inset:0; background:#13264354; z-index:2147483645 }
 #tomy-tomato-history-dialog {

@@ -3174,6 +3174,7 @@
             invalidateHistoryReadCache();
         }
         try { await loadUserSettings(); } catch (e) {}
+        if (!isMobileDevice()) applyDesktopStatusBarTimerVisibility();
         try { await loadFocusTimeSettings(); } catch (e) {}
     }
 
@@ -4229,6 +4230,7 @@
             showMobileBreadcrumbButton: true,
             enableMobileFloatBarAutoShow: true,
             showDesktopStatusBarTimer: true,
+            statusBarGoalDisplay: 'ring',
             enableDesktopMinimizedFloatWindow: true,
             enableDesktopFloatWindowAlwaysVisible: false,
             desktopFloatWindowDisplayMode: 'minimized',
@@ -4418,6 +4420,7 @@
         if (typeof userSettings.main.showMobileBreadcrumbButton !== 'boolean') userSettings.main.showMobileBreadcrumbButton = true;
         if (typeof userSettings.main.enableMobileFloatBarAutoShow !== 'boolean') userSettings.main.enableMobileFloatBarAutoShow = true;
         if (typeof userSettings.main.showDesktopStatusBarTimer !== 'boolean') userSettings.main.showDesktopStatusBarTimer = true;
+        if (userSettings.main.statusBarGoalDisplay !== 'hover') userSettings.main.statusBarGoalDisplay = 'ring';
         if (typeof userSettings.main.desktopFloatWindowDisplayMode !== 'string') userSettings.main.desktopFloatWindowDisplayMode = getDesktopFloatWindowDisplayMode();
         userSettings.main.desktopFloatWindowDisplayMode = applyDesktopFloatWindowDisplayMode(userSettings.main.desktopFloatWindowDisplayMode);
         if (typeof userSettings.main.enableDesktopMinimizedFloatWindow !== 'boolean') userSettings.main.enableDesktopMinimizedFloatWindow = true;
@@ -18248,6 +18251,8 @@
         return userSettings?.main?.showDesktopStatusBarTimer !== false;
     }
 
+    let statusBarGoal = null;
+
     function applyDesktopStatusBarTimerVisibility() {
         const statusBar = findDesktopTomatoStatusBar();
         const widget = statusBar?.querySelector?.('#siyuan-tomato-timer') || null;
@@ -18256,6 +18261,7 @@
         widget.hidden = !visible;
         widget.style.display = visible ? 'flex' : 'none';
         widget.setAttribute('aria-hidden', visible ? 'false' : 'true');
+        statusBarGoal?.refresh();
         return true;
     }
 
@@ -22239,6 +22245,17 @@ SOFTWARE. */
         return Math.max(1, Math.round(Number(userSettings.dailyFocusTargetMinutes) || 180));
     }
 
+    function getDailyGoalProgress(records, today) {
+        const rows = records.filter(record => getHistoryRecordDateKey(record) === today);
+        const minutes = calculateDailyStats(rows).find(day => day.date === today)?.focusTime || 0;
+        const target = historyTarget();
+        const progress = minutes * 100 / target;
+        const done = minutes >= target;
+        // 不让四舍五入把尚未达标的进度显示成 100%。
+        const percent = (done ? Math.round(progress) : Math.min(99, Math.round(progress))) + '%';
+        return { minutes, target, progress, done, percent };
+    }
+
     function getHistoryPageUiLabel(pageId) {
         if (pageId === 'summary') return stripHistoryUiEmoji(__tt('timer.focusStatistics'));
         if (pageId === 'routine') return stripHistoryUiEmoji(__tt('timer.routineStatistics'));
@@ -22335,6 +22352,7 @@ SOFTWARE. */
             box.checked = userSettings[key];
             box.onchange = async () => {
                 userSettings[key] = box.checked;
+                if (key === 'hideShortRecords') statusBarGoal?.refresh();
                 await saveUserSettings();
                 if (dialog.isConnected && key !== 'deleteWithoutConfirm') await refreshHistoryDialogIfOpen();
             };
@@ -22350,6 +22368,7 @@ SOFTWARE. */
         goal.onchange = async () => {
             if (goal.checkValidity() && goal.value) {
                 userSettings.dailyFocusTargetMinutes = Math.max(1, Math.round(Number(goal.value) * 60));
+                statusBarGoal?.refresh();
                 await saveUserSettings();
                 if (dialog.isConnected) showPage(historyState.currentPage);
             }
@@ -22469,14 +22488,12 @@ SOFTWARE. */
         };
         renderMonth((selected || today).slice(0, 7));
         const goal = rail.querySelector('.tdh-goal');
-        const todayRecords = historyState.filteredRecords.filter(r => getHistoryRecordDateKey(r) === today);
-        const minutes = calculateDailyStats(todayRecords).find(day => day.date === today)?.focusTime || 0;
-        const ratio = Math.round(minutes * 100 / historyTarget());
+        const { minutes, target, progress, percent } = getDailyGoalProgress(historyState.filteredRecords, today);
         const meter = historyElement('progress');
         meter.max = 100;
-        meter.value = ratio;
+        meter.value = progress;
         const summary = historyElement('div', 'row');
-        summary.append(historyElement('strong', '', historyMinutes(minutes)), ' / ' + historyMinutes(historyTarget()), historyElement('small', '', ratio + '%'));
+        summary.append(historyElement('strong', '', historyMinutes(minutes)), ' / ' + historyMinutes(target), historyElement('small', '', percent));
         goal.replaceChildren(historyButton(__tt('history.goal'), null, 'target'), summary, meter);
     }
 
@@ -29261,6 +29278,103 @@ window.__setTomatoFloatState = function (payload) {
         });
     }
 
+    function formatStatusGoalHours(minutes, target) {
+        // 通常保留一位小数，避免短时专注显示为 0 或把未达标的时长舍入到目标值。
+        const rounded = Math.round(minutes / 6) * 6;
+        const precise = (minutes > 0 && rounded === 0) || Math.sign(rounded - target) !== Math.sign(minutes - target);
+        return String(Number((minutes / 60).toFixed(precise ? 2 : 1)));
+    }
+
+    function bindStatusBarGoal(widget, display) {
+        const ring = document.createElement('span');
+        ring.className = 'tomato-goal-ring';
+        ring.setAttribute('role', 'img');
+        ring.innerHTML = `<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke-width="2.35">
+            <circle cx="8" cy="8" r="6.5" class="tomato-goal-track"/>
+            <circle cx="8" cy="8" r="6.5" class="tomato-goal-arc" pathLength="100" stroke="currentColor" stroke-dasharray="0 100" transform="rotate(-90 8 8)"/>
+            <path d="M5.1 8.2 7.2 10.2 11.1 5.9" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`;
+        const arc = ring.querySelector('.tomato-goal-arc');
+        display.appendChild(ring);
+
+        const tip = document.createElement('div');
+        tip.id = 'tomy-tomato-tooltip';
+        tip.setAttribute('role', 'tooltip');
+        tip.innerHTML = `<div class="tomato-goal-summary"><span></span><b></b></div>
+            <div class="tomato-goal-bar" aria-hidden="true"><span></span></div>`;
+
+        let revision = 0, midnightTimer = null, cached = null;
+        function render({ minutes, target, progress, done, percent }) {
+            const summary = __tt('timer.focusedHGoalH', {
+                completedHours: formatStatusGoalHours(minutes, target),
+                targetHours: formatStatusGoalHours(target, target),
+            });
+            // 达标时使用完整实线圆，避免虚线首尾在高倍缩放下出现接缝。
+            arc.setAttribute('stroke-dasharray', done ? 'none' : `${progress} 100`);
+            ring.classList.toggle('is-done', done);
+            ring.setAttribute('aria-label', `${summary} ${percent}`);
+            if (!tip.isConnected) return;
+            tip.querySelector('.tomato-goal-summary span').textContent = summary;
+            tip.querySelector('b').textContent = percent;
+            tip.querySelector('.tomato-goal-bar span').style.width = Math.min(100, progress) + '%';
+            const rect = display.getBoundingClientRect();
+            tip.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
+            tip.style.left = Math.max(8, Math.min(rect.left + (rect.width - tip.offsetWidth) / 2, window.innerWidth - tip.offsetWidth - 8)) + 'px';
+            tip.style.visibility = 'visible';
+        }
+
+        // 只按需读取当天记录，不进入每秒的 updateDisplay。
+        async function refresh() {
+            const request = ++revision;
+            clearTimeout(midnightTimer);
+            ring.hidden = userSettings.main.statusBarGoalDisplay === 'hover';
+            if (!widget.isConnected || widget.hidden || __tomatoDestroyed) {
+                tip.remove();
+                return;
+            }
+            if (!__tomatoTimerReady || (ring.hidden && !tip.isConnected)) return;
+            const now = new Date();
+            const today = formatDateKey(now);
+            const startMs = new Date(now).setHours(0, 0, 0, 0);
+            const endMs = new Date(now).setHours(24, 0, 0, 0);
+            midnightTimer = setTimeout(refresh, endMs - now.getTime());
+            try {
+                const records = await loadHistoryRangeRecords(startMs, endMs);
+                if (request !== revision || !widget.isConnected) return;
+                const visible = HistoryRepository.displayView(records, { includeShort: userSettings.hideShortRecords === false });
+                cached = { today, ...getDailyGoalProgress(filterVisibleHistory(visible), today) };
+                render(cached);
+            } catch (e) {
+                if (request !== revision) return;
+                Logger.warn('获取今日番茄钟记录失败:', e);
+                render(cached?.today === today ? cached : getDailyGoalProgress([], today));
+                cached = null;
+            }
+        }
+
+        display.onmouseenter = () => {
+            // 挂载到 body，避免被状态栏裁剪；离开后异步返回的结果不会重新打开提示。
+            tip.style.visibility = 'hidden';
+            document.body.appendChild(tip);
+            if (!ring.hidden && cached?.today === formatDateKey(new Date())) render(cached);
+            else refresh();
+        };
+        display.onmouseleave = () => {
+            tip.remove();
+            if (ring.hidden) clearTimeout(midnightTimer);
+        };
+        const listener = EventManager.add(window, 'tomato:history-updated', refresh);
+        return {
+            refresh,
+            dispose() {
+                ++revision;
+                clearTimeout(midnightTimer);
+                EventManager.remove(listener);
+                tip.remove();
+            },
+        };
+    }
+
     function createWidget(statusBar) {
         if (container?.parentNode === statusBar) return;
         if (container?.parentNode) container.remove();
@@ -29336,111 +29450,8 @@ window.__setTomatoFloatState = function (payload) {
         timeDisplay.setAttribute('data-tomato-role', 'time');
         timeDisplay.style.cssText = `position: relative; cursor: default; user-select: none; display: inline-block; white-space: pre; font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1;`;
 
-        // 🔧 新增：电脑端鼠标悬停显示今日完成情况
-        if (!isMobileDevice()) {
-
-            // 创建悬浮窗元素
-            const createTooltip = () => {
-                const tooltip = document.createElement('div');
-                tooltip.id = 'tomy-tomato-tooltip';
-                tooltip.style.cssText = `
-                    position: absolute;
-                    bottom: 100%;
-                    left: 50%;
-                    transform: translateX(-50%);
-                    background: var(--b3-theme-background, #fff);
-                    border: 1px solid var(--b3-theme-surface-light, #e0e0e0);
-                    border-radius: 6px;
-                    padding: 8px 12px;
-                    font-size: 12px;
-                    color: var(--b3-theme-on-background, #333);
-                    white-space: nowrap;
-                    max-width: 150px;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    box-shadow: 0 2px 8px rgba(0,0,0,0.15);
-                    z-index: 1000;
-                    pointer-events: none;
-                    opacity: 0;
-                    transition: opacity 0.2s ease;
-                    margin-bottom: 8px;
-                `;
-                return tooltip;
-            };
-
-            // 计算今日已完成专注时间（分钟）- 复用统计图表的逻辑
-            const getTodayCompletedMinutes = async () => {
-                try {
-                    const now = new Date();
-                    const today = formatDateKey(now);
-                    const startMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-                    const records = await loadHistoryRangeRecords(startMs, startMs + 86400000);
-                    const todayRecords = (Array.isArray(records) ? records : []).filter(r => {
-                        const recordDate = getHistoryRecordDateKey(r);
-                        return recordDate === today;
-                    });
-                    const stats = calculateDailyStats(todayRecords).find(day => day.date === today);
-                    return stats ? (stats.focusTime || 0) : 0;
-                } catch (e) {
-                    Logger.warn('获取今日番茄钟记录失败:', e);
-                    return 0;
-                }
-            };
-
-            // 更新悬浮窗内容
-            const updateTooltipContent = async (tooltip) => {
-                const completedMinutes = await getTodayCompletedMinutes();
-                const targetMinutes = userSettings.dailyFocusTargetMinutes || 180;
-                const completedHours = formatHistoryStatNumber(completedMinutes / 60);
-                const targetHours = formatHistoryStatNumber(targetMinutes / 60);
-                tooltip.innerHTML = __tt("timer.focusedHGoalH", { completedHours: completedHours, targetHours: targetHours });
-            };
-
-            // 🔧 修复：悬浮提示框逻辑优化
-            // 计时进行中，由于时间每秒更新，可能会导致 timeDisplay 重绘或事件失效
-            // 将 tooltip 附加到 document.body 而不是 timeDisplay 内部，避免被父元素更新影响
-            
-            let tooltipTimeout;
-
-            timeDisplay.onmouseenter = async (e) => {
-                if (tooltipTimeout) clearTimeout(tooltipTimeout);
-
-                let tooltipEl = document.getElementById('tomy-tomato-tooltip');
-                if (!tooltipEl) {
-                    tooltipEl = createTooltip();
-                    // 🔧 修复：将 tooltip 挂载到 body 上，避免被状态栏重绘影响
-                    document.body.appendChild(tooltipEl);
-                }
-                
-                await updateTooltipContent(tooltipEl);
-                
-                // 🔧 修复：根据鼠标位置或元素位置定位 tooltip
-                const rect = timeDisplay.getBoundingClientRect();
-                tooltipEl.style.position = 'fixed';
-                tooltipEl.style.bottom = (window.innerHeight - rect.top - 4) + 'px'; // 减小间距，让提示框更靠近底部状态栏
-                tooltipEl.style.left = (rect.left + rect.width / 2) + 'px';
-                tooltipEl.style.transform = 'translateX(-50%)';
-                tooltipEl.style.zIndex = '2147483647';
-                
-                tooltipEl.style.opacity = '1';
-                tooltipEl.style.visibility = 'visible';
-            };
-
-            timeDisplay.onmouseleave = () => {
-                const tooltipEl = document.getElementById('tomy-tomato-tooltip');
-                if (tooltipEl) {
-                    tooltipTimeout = setTimeout(() => {
-                        tooltipEl.style.opacity = '0';
-                        tooltipEl.style.visibility = 'hidden';
-                        setTimeout(() => {
-                            if (tooltipEl.parentNode && tooltipEl.style.opacity === '0') {
-                                tooltipEl.remove();
-                            }
-                        }, 200);
-                    }, 100); // 给一点延迟，防止快速划过时闪烁
-                }
-            };
-        }
+        statusBarGoal?.dispose();
+        statusBarGoal = isMobileDevice() ? null : bindStatusBarGoal(container, timeDisplay);
 
         controlButton = document.createElement('button');
         setTimerToggleIcon(controlButton, false, isTimerPaused);
@@ -35189,6 +35200,23 @@ window.__setTomatoFloatState = function (payload) {
             desktop.appendChild(hint);
         }
 
+        {
+            const row = settingsElement('label', 'general-toggle', __tt('timer.statusBarGoalDisplay'));
+            const select = document.createElement('select');
+            select.className = 'b3-select';
+            select.setAttribute('aria-label', row.textContent);
+            select.add(new Option(__tt('timer.statusBarGoalRing'), 'ring'));
+            select.add(new Option(__tt('timer.statusBarGoalHover'), 'hover'));
+            select.value = userSettings.main.statusBarGoalDisplay;
+            select.onchange = async () => {
+                userSettings.main.statusBarGoalDisplay = select.value;
+                statusBarGoal?.refresh();
+                await saveUserSettings();
+            };
+            row.appendChild(select);
+            desktop.appendChild(row);
+        }
+
         mkToggleRow(__tt("timer.placeBlockAndDocumentActionsUnderSiyuanSPlugins"), system, isNativePluginMenuEnabled(), async (e) => {
             userSettings.main.enableNativePluginMenu = e.target.checked;
             await saveUserSettings();
@@ -37805,6 +37833,7 @@ window.__setTomatoFloatState = function (payload) {
                             if (now - lastAt < 1200) return;
                             handleStateChange._lastHistoryRefreshAt = now;
                             invalidateHistoryReadCache();
+                            statusBarGoal?.refresh();
                             if (userSettings?.timeline?.enabled) {
                                 try { markTimelineHistoryDirty(); } catch (e) {}
                                 try { updateTimelineBar(true); } catch (e) {}
@@ -38242,6 +38271,7 @@ window.__setTomatoFloatState = function (payload) {
             if (isRunning && !timerId) startLocalTimerLoop();
         }
         __tomatoTimerReady = true;
+        statusBarGoal?.refresh();
         refreshDockTomatoFocusAPI();
         
         // 暴露音频配置函数到全局（方便用户在控制台配置）
@@ -38648,6 +38678,8 @@ window.__setTomatoFloatState = function (payload) {
 
     const cleanupTomato = () => {
         __tomatoDestroyed = true;
+        statusBarGoal?.dispose();
+        statusBarGoal = null;
         timerNativeIconCache.clear();
         try { refreshDockTomatoFocusAPI(); } catch (e) {}
         try { invalidateHistoryStoreCache(); } catch (e) {}
