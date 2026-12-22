@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.5.6更新内容
+
+- 修复任务提醒点击「完成」后有时提示标记失败、需要重新保存提醒才能完成的问题。提醒刚更新时，现在会自动使用最新状态重试一次，无需重新保存，也不会误标记已更换的时段或下一期任务。
+- 修复已删除的关联块在计时结束后仍反复尝试同步任务属性并提示待同步的问题。现在会停止重试并保留本次专注记录。
+
+### English
+
+- Fixed clicking **Done** on a task reminder sometimes reporting that it could not be marked complete until the reminder was saved again. Dock Tomato now retries once with the latest reminder state, without re-saving, and won't mark another time slot or the next task occurrence by mistake.
+- Fixed repeated task-attribute sync attempts and pending-update notices after a linked block was deleted at the end of a timer session. Dock Tomato now stops retrying and keeps the focus record.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.5.5更新内容
 
 - **新增今日目标进度圆环**
@@ -13,9 +26,6 @@
   - The desktop status bar now shows a ring next to the timer by default. It closes and displays a check mark when you reach your goal. To hide the ring, choose **General → Desktop → Daily goal in the status bar → On hover only**.
   - In either mode, hover over the timer to see a progress bar, focus hours (e.g. 1.5 of 3 hours), and a percentage that can exceed 100%.
 - The status bar and History now calculate daily progress the same way. Fixed rounding that could show 100% before you reached your goal.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.5.4更新内容
 

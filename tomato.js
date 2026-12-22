@@ -30696,6 +30696,19 @@ window.__setTomatoFloatState = function (payload) {
         return attrs;
     }
 
+    async function isTomatoAccountingTargetMissing(attrHostId) {
+        const id = String(attrHostId || '').trim();
+        if (!id) return false;
+        try {
+            const res = await postJSON('/api/block/checkBlockExist', { id });
+            // Only an explicit boolean false proves the block is gone.
+            // Unknown responses and request failures keep the normal retry.
+            return !!(res?.ok && res.data?.code === 0 && res.data?.data === false);
+        } catch (e) {
+            return false;
+        }
+    }
+
     const TOMATO_TASK_DURATION_APPLIED_ATTR = 'custom-tomato-applied-records';
     const TOMATO_TASK_DURATION_APPLIED_LIMIT = 80;
     const __tomatoTaskAttrMigrationChecks = new Set();
@@ -31215,6 +31228,25 @@ window.__setTomatoFloatState = function (payload) {
             this._ledgerCache = cloneSyncState(next);
             return next;
         },
+        async skipAccountingEntryForMissingTarget(ledger, entry) {
+            const previous = {
+                status: entry.status,
+                appliedAtMs: entry.appliedAtMs,
+                skipReason: entry.skipReason,
+                accountingIndexedAtMs: entry.accountingIndexedAtMs,
+            };
+            entry.status = 'skipped';
+            entry.appliedAtMs = Date.now();
+            entry.skipReason = 'target-block-missing';
+            if (await this.writeLedger(ledger)) return true;
+            entry.status = previous.status;
+            entry.appliedAtMs = previous.appliedAtMs;
+            if (previous.skipReason === undefined) delete entry.skipReason;
+            else entry.skipReason = previous.skipReason;
+            if (previous.accountingIndexedAtMs === undefined) delete entry.accountingIndexedAtMs;
+            else entry.accountingIndexedAtMs = previous.accountingIndexedAtMs;
+            return false;
+        },
         async applyEffect(effect) {
             const draft = effect && typeof effect === 'object' ? cloneSyncState(effect) : null;
             if (!draft?.effectId || !draft?.taskBlockId || !draft?.attrHostId) return { applied: false, skipped: true };
@@ -31283,7 +31315,18 @@ window.__setTomatoFloatState = function (payload) {
                 if (!await this.writeLedger(ledger)) return { applied: false, durable: false, entry };
                 if (!projectionEnabled) return { applied: false, skipped: true, durable: true, entry };
                 // An unavailable baseline is not a zero balance. Only a successful read (including {}) can authorize an increment.
-                if (!currentAttrsForEffect) return { applied: false, durable: true, entry };
+                if (!currentAttrsForEffect) {
+                    if (await isTomatoAccountingTargetMissing(draft.attrHostId)) {
+                        Logger.warn('任务块已不存在，跳过无法结算的任务属性:', {
+                            effectId: draft.effectId,
+                            taskBlockId: draft.taskBlockId,
+                            attrHostId: draft.attrHostId,
+                        });
+                        const skipped = await this.skipAccountingEntryForMissingTarget(ledger, entry);
+                        return { applied: false, skipped: true, orphaned: true, durable: skipped, entry };
+                    }
+                    return { applied: false, durable: true, entry };
+                }
                 const durationSeconds = Math.max(0, Number(draft.durationMs || 0) / 1000);
                 const countDelta = Number(draft.kind === 'count' ? (draft.countDelta || 1) : 0);
                 let result = false;
@@ -31339,6 +31382,15 @@ window.__setTomatoFloatState = function (payload) {
                         return { applied: false, durable: false, entry };
                     }
                     try { window.dispatchEvent(new CustomEvent('tomato:accounting-updated', { detail: { effectId: draft.effectId, taskBlockId: draft.taskBlockId, policyHash } })); } catch (e) {}
+                }
+                if (!attributeApplied && await isTomatoAccountingTargetMissing(draft.attrHostId)) {
+                    Logger.warn('任务块已不存在，跳过无法结算的任务属性:', {
+                        effectId: draft.effectId,
+                        taskBlockId: draft.taskBlockId,
+                        attrHostId: draft.attrHostId,
+                    });
+                    const skipped = await this.skipAccountingEntryForMissingTarget(ledger, entry);
+                    return { applied: false, skipped: true, orphaned: true, durable: skipped, entry };
                 }
                 return { applied: entry.status === 'applied', durable: true, entry };
             });
@@ -41437,6 +41489,59 @@ window.__setTomatoFloatState = function (payload) {
         return ok;
     };
 
+    const __getReminderCompletionRetryPlan = async (blockId, dateKey, timeKey, options) => {
+        const opts = (options && typeof options === 'object') ? options : {};
+        if (!opts.reminderBinding) return null;
+        let latest = null;
+        try { latest = await getBlockReminder(blockId); } catch (e) { latest = null; }
+        if (!latest || latest.enabled === false) return null;
+        let before = null;
+        let after = null;
+        try { before = JSON.parse(opts.reminderBinding); } catch (e) {}
+        try { after = JSON.parse(__reminderBinding(latest)); } catch (e) {}
+        if (!Array.isArray(before) || !Array.isArray(after)) return null;
+        // Keep the same reminder instance and mode. Schedule revision and time
+        // slots are allowed to differ because the fresh reminder re-validates them.
+        if (String(before[0] ?? '') !== String(after[0] ?? '')
+            || String(before[1] ?? '') !== String(after[1] ?? '')
+            || String(before[2] ?? '') !== String(after[2] ?? '')
+            || String(before[4] ?? '') !== String(after[4] ?? '')) return null;
+        const repeatMode = __getReminderRepeatMode(latest);
+        if (repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK) {
+            if (!opts.taskOccurrenceId) return null;
+            if (!__sameFollowTaskRound(opts.taskOccurrenceId, __getFollowTaskOccurrenceId(latest))) {
+                // The task already moved to another round. Retry only the original
+                // receipt so the normal repair path cannot consume the new round.
+                return { dateKey, timeKey, options: opts, refreshed: false };
+            }
+        }
+        const completionBased = repeatMode === REMINDER_REPEAT_MODE_MANUAL && latest.trigger === 'complete';
+        if (completionBased) {
+            const occurrenceNumber = __normalizeReminderTaskRepeatState(latest.repeatState).occurrenceCount;
+            if (!opts.occurrenceNumber || Number(opts.occurrenceNumber) !== occurrenceNumber) {
+                return { dateKey, timeKey, options: opts, refreshed: false };
+            }
+        }
+        let retryDateKey = dateKey;
+        let retryTimeKey = timeKey;
+        if (repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK && !__isFollowTaskCheckinReminder(latest)) {
+            // The reminder may have been redrawn after a task date change while
+            // the Dock still held the previous row.
+            retryDateKey = __getReminderFollowTaskAnchorKey(latest);
+            if (!retryDateKey) return null;
+        } else if (completionBased) {
+            retryDateKey = __getReminderCompletionDateKey(latest) || '';
+            if (!retryDateKey) return null;
+        }
+        const occurrenceKey = __reminderOccurrenceKey(retryDateKey, retryTimeKey);
+        if (!occurrenceKey || !__isScheduledReminderSlot(latest, retryDateKey, retryTimeKey)
+            || __getReminderExcludedSet(latest).has(occurrenceKey)) return null;
+        // The clicked slot still belongs to the same occurrence. Retry once with
+        // the fresh context instead of making the user save the reminder again.
+        return { dateKey: retryDateKey, timeKey: retryTimeKey,
+            options: { ...opts, ...__getReminderActionContext(latest) }, refreshed: true };
+    };
+
     async function __completeReminderOccurrenceFromUi(blockId, dateKey, timeKey, options) {
         let ok = false;
         let duplicateCompletion = false;
@@ -41446,6 +41551,17 @@ window.__setTomatoFloatState = function (payload) {
                 onDuplicateCompletion: () => { duplicateCompletion = true; },
             });
         } catch {}
+        if (!ok && !duplicateCompletion) {
+            try {
+                const retry = await __getReminderCompletionRetryPlan(blockId, dateKey, timeKey, options);
+                if (retry) {
+                    ok = await __markReminderOccurrenceCompleted(blockId, retry.dateKey, retry.timeKey, {
+                        ...retry.options,
+                        onDuplicateCompletion: () => { duplicateCompletion = true; },
+                    });
+                }
+            } catch {}
+        }
         if (duplicateCompletion) showMiniToast(__tt("timer.sameDayReminderCompletionRecorded"), 3000);
         else showMiniToast(ok ? __tt("timer.markedComplete") : __tt("timer.couldNotMarkComplete"));
         return ok;

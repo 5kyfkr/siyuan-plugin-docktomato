@@ -6,15 +6,20 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
+## 2.5.6 Release notes
+
+- Fixed clicking **Done** on a task reminder sometimes reporting that it could not be marked complete until the reminder was saved again. Dock Tomato now retries once with the latest reminder state, without re-saving, and won't mark another time slot or the next task occurrence by mistake.
+- Fixed repeated task-attribute sync attempts and pending-update notices after a linked block was deleted at the end of a timer session. Dock Tomato now stops retrying and keeps the focus record.
+
+<details>
+<summary>Previous updates (click to expand)</summary>
+
 ## 2.5.5 Release notes
 
 - **New daily goal progress ring**
   - The desktop status bar now shows a ring next to the timer by default. It closes and displays a check mark when you reach your goal. To hide the ring, choose **General → Desktop → Daily goal in the status bar → On hover only**.
   - In either mode, hover over the timer to see a progress bar, focus hours (e.g. 1.5 of 3 hours), and a percentage that can exceed 100%.
 - The status bar and History now calculate daily progress the same way. Fixed rounding that could show 100% before you reached your goal.
-
-<details>
-<summary>Previous updates (click to expand)</summary>
 
 ## 2.5.4 Release notes
 

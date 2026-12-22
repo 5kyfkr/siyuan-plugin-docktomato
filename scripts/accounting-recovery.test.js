@@ -40,14 +40,19 @@ const production = [
 function harness(mode) {
     let ledger = { entries: {}, totals: {}, aggregates: {}, baselines: {} };
     const attrs = mode === 'empty' ? {} : { 'custom-tomato-minutes': '75.00', 'custom-tomato-applied-records': '["v2:old"]' };
-    const control = { fail: true, reads: 0, writes: 0, attrs, notices: [], get ledger() { return ledger; } };
+    const missing = mode === 'missing-block' || mode === 'missing-block-unmigrated';
+    const control = { fail: true, reads: 0, writes: 0, blockChecks: 0, missing, attrs, notices: [], get ledger() { return ledger; } };
     const config = { enabled: true, enableHourAttr: false, enableMinuteAttr: true, enableCountAttr: false };
     const context = vm.createContext({
         userSettings: { taskBlockTomatoTime: config }, ensureTaskBlockTomatoTimeConfig: () => config,
-        ensureTomatoTaskAttrsMigrated: async () => true, Logger: { info() {}, warn() {}, error() {} },
+        ensureTomatoTaskAttrsMigrated: async () => !(missing && mode === 'missing-block-unmigrated'), Logger: { info() {}, warn() {}, error() {} },
         cloneSyncState: structuredClone, __tomatoDestroyed: false, ACCOUNTING_RETRY_BASE_DELAY_MS: 30000, ACCOUNTING_RETRY_MAX_DELAY_MS: 300000,
         setTimeout: callback => (control.tick = callback), showToast: message => control.notices.push(message),
         postJSON: async (url, body) => {
+            if (url.endsWith('/checkBlockExist')) {
+                control.blockChecks++;
+                return { ok: true, data: { code: 0, data: !control.missing } };
+            }
             const reading = url.endsWith('/getBlockAttrs');
             if (reading) control.reads++;
             if (reading && control.fail) {
@@ -57,6 +62,7 @@ function harness(mode) {
                 if (mode === 'invalid-200') return { ok: true, data: { code: 0, data: [] } };
             }
             if (!reading) {
+                if (control.missing) return { ok: true, data: { code: -1, msg: 'tree not found', data: null } };
                 if (mode === 'write-fail' && control.fail) return { ok: false };
                 control.writes++;
                 Object.assign(attrs, body.attrs);
@@ -73,6 +79,22 @@ function harness(mode) {
     control.effect = { kind: 'duration', effectId: 'test', taskBlockId: 'task', attrHostId: 'task', durationMs: 1500000,
         policy: { enabled: mode !== 'disabled', tomatoSpentAttrMode: 'minutes' }, policyHash: 'demo', timerMode: 'countdown' };
     return control;
+}
+for (const mode of ['missing-block', 'missing-block-unmigrated']) {
+    test(`deleted task block retires the pending settlement: ${mode}`, async () => {
+        const c = harness(mode);
+        const [result] = await c.repo.applyQueue([c.effect]);
+        assert.equal(c.ledger.entries.test?.status, 'skipped');
+        assert.equal(c.ledger.entries.test?.skipReason, 'target-block-missing');
+        assert.equal(result.durable, true);
+        assert.ok(c.blockChecks > 0, 'must check whether the target block still exists');
+        assert.equal(c.tick, undefined, 'a retired settlement must not schedule another retry');
+        assert.equal((await c.repo.retryPending()).pending, false);
+        const again = await c.repo.applyEffect(c.effect);
+        assert.equal(again.duplicate, true);
+        assert.equal(c.ledger.entries.test?.status, 'skipped');
+        assert.equal(c.writes, 0);
+    });
 }
 for (const mode of ['ok', 'empty', 'http503', 'code-1', 'reject', 'write-fail', 'disabled', 'second-read', 'invalid-200', 'lost-ack']) {
     test(`settlement and replay: ${mode}`, async () => {
