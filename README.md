@@ -6,13 +6,19 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
+## 2.5.7 Release notes
+
+- **Live focus goal ring**
+  - Today's goal now includes saved focus records together with the current focus segment. During Pomodoro and stopwatch focus, the ring and hover details update every minute without waiting for the session to end.
+  - Paused time and breaks do not add progress, and History statistics still use saved records.
+
+<details>
+<summary>Previous updates (click to expand)</summary>
+
 ## 2.5.6 Release notes
 
 - Fixed clicking **Done** on a task reminder sometimes reporting that it could not be marked complete until the reminder was saved again. Dock Tomato now retries once with the latest reminder state, without re-saving, and won't mark another time slot or the next task occurrence by mistake.
 - Fixed repeated task-attribute sync attempts and pending-update notices after a linked block was deleted at the end of a timer session. Dock Tomato now stops retrying and keeps the focus record.
-
-<details>
-<summary>Previous updates (click to expand)</summary>
 
 ## 2.5.5 Release notes
 
@@ -162,7 +168,7 @@ The choice is saved in synchronized plugin settings and shared across devices. F
 3. Pause, resume, or finish from the timer controls. Record a distraction when needed; extending a Pomodoro by one minute is configurable.
 4. Use a block or database menu to start a timer linked to a task.
 
-The ring next to the timer tracks today's recorded Pomodoro and stopwatch time. To change the default 3-hour goal, open **View history → Display preferences → Focus goal (hours)**. To see progress only when hovering over the timer, choose **General → Desktop → Daily goal in the status bar → On hover only**.
+The ring next to the timer tracks today's recorded Pomodoro and stopwatch time together with the current focus segment. The ring and hover details update every minute during focus. Breaks and paused time do not add progress. History statistics continue to use saved records. To change the default 3-hour goal, open **View history → Display preferences → Focus goal (hours)**. To see progress only when hovering over the timer, choose **General → Desktop → Daily goal in the status bar → On hover only**.
 
 Desktop settings control the floating window's visibility, style, color mode, opacity, and size. Mobile provides a draggable floating timer. Closing a floating window keeps the timer running.
 

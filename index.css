@@ -37,7 +37,7 @@ pointer-events: auto !important;
 }
 }
 
-/* Desktop status bar: today's recorded focus, independent of the active timer. */
+/* Desktop status bar goal includes today's recorded focus and the open focus segment. */
 #siyuan-tomato-timer [data-tomato-role="time"] .tomato-ui-time-value { font-style:normal }
 .tomato-goal-ring, #tomy-tomato-tooltip { --goal-meter:#149a82; --goal-text:#087a68; --goal-track:#e5eaf0 }
 :root[data-theme-mode="dark"] :is(.tomato-goal-ring, #tomy-tomato-tooltip) {

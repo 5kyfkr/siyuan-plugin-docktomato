@@ -18369,6 +18369,7 @@
         };
 
         const prefix = displayModel.prefix;
+        statusBarGoal?.updateLive(animateProgress);
         const { running: effectiveRunning, paused: effectivePaused } = getEffectiveTimerActivity();
         const effectiveActive = !!(effectiveRunning || effectivePaused);
         // 🔧 修复：本地运行时以本地 startTime 为权威重新计算剩余时间，
@@ -22248,6 +22249,11 @@ SOFTWARE. */
     function getDailyGoalProgress(records, today) {
         const rows = records.filter(record => getHistoryRecordDateKey(record) === today);
         const minutes = calculateDailyStats(rows).find(day => day.date === today)?.focusTime || 0;
+        return getFocusGoalProgress(minutes);
+    }
+
+    function getFocusGoalProgress(minutes) {
+        minutes = Math.max(0, Number(minutes) || 0);
         const target = historyTarget();
         const progress = minutes * 100 / target;
         const done = minutes >= target;
@@ -29303,8 +29309,47 @@ window.__setTomatoFloatState = function (payload) {
         tip.innerHTML = `<div class="tomato-goal-summary"><span></span><b></b></div>
             <div class="tomato-goal-bar" aria-hidden="true"><span></span></div>`;
 
-        let revision = 0, midnightTimer = null, cached = null;
-        function render({ minutes, target, progress, done, percent }) {
+        let revision = 0, midnightTimer = null, cached = null, lastLiveRenderAt = 0;
+        function getLiveFocusMinutes(nowMs) {
+            const timer = syncState?.activeTimer;
+            const mode = timer?.timerMode || timerMode;
+            const canonicalRunning = !!timer
+                && syncState.status === 'RUNNING'
+                && timer.phase === 'focus'
+                && timer.status === 'RUNNING';
+            const legacyRunning = !timer
+                && syncState?.status === 'RUNNING'
+                && isRunning
+                && !isTimerPaused
+                && (mode === 'countdown' || mode === 'stopwatch');
+            if (!canonicalRunning && !legacyRunning) return 0;
+            const segmentStartMs = timer ? Number(timer.segmentStartMs) || 0 : mode === 'stopwatch'
+                ? Number(stopwatchSegmentStartTimeMs || stopwatchStartTimeMs) || 0
+                : Number(currentStartTimeMs) || 0;
+            if (segmentStartMs <= 0) return 0;
+            // 保存记录与计时状态可能先后到达，只叠加尚未出现在历史中的当前片段。
+            if (cached?.records?.some(record => timer?.openRecordId
+                ? record.recordId === timer.openRecordId
+                : record.mode === mode && toDateSafe(record.start).getTime() === segmentStartMs)) return 0;
+            const todayStartMs = new Date(nowMs).setHours(0, 0, 0, 0);
+            let endMs = isTimerPaused ? Math.min(nowMs, Number(currentPauseStart) || nowMs) : nowMs;
+            const limitSec = mode === 'stopwatch'
+                ? getStopwatchLimitSeconds(timer || syncState)
+                : Number(timer?.plannedDurationSec || currentDuration * 60);
+            if (limitSec > 0) {
+                const settledMs = timer ? Math.max(0, Number(timer.accumulatedMs) || 0)
+                    : mode === 'stopwatch' ? Math.max(0, Number(stopwatchSegmentBaseElapsedSeconds) || 0) * 1000
+                    : Math.max(0, segmentStartMs - (Number(startTime) || segmentStartMs));
+                endMs = Math.min(endMs, segmentStartMs + Math.max(0, limitSec * 1000 - settledMs));
+            }
+            return Math.max(0, endMs - Math.max(segmentStartMs, todayStartMs)) / 60000;
+        }
+
+        function render(base, nowMs = Date.now()) {
+            const { minutes, target, progress, done, percent } = getFocusGoalProgress(
+                Number(base?.minutes) + getLiveFocusMinutes(nowMs),
+            );
+            lastLiveRenderAt = nowMs;
             const summary = __tt('timer.focusedHGoalH', {
                 completedHours: formatStatusGoalHours(minutes, target),
                 targetHours: formatStatusGoalHours(target, target),
@@ -29321,6 +29366,14 @@ window.__setTomatoFloatState = function (payload) {
             tip.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
             tip.style.left = Math.max(8, Math.min(rect.left + (rect.width - tip.offsetWidth) / 2, window.innerWidth - tip.offsetWidth - 8)) + 'px';
             tip.style.visibility = 'visible';
+        }
+
+        function updateLive(force = false) {
+            if (!widget.isConnected || widget.hidden || __tomatoDestroyed || (ring.hidden && !tip.isConnected)) return;
+            if (!cached || cached.today !== formatDateKey(new Date())) return;
+            const nowMs = Date.now();
+            if (!force && nowMs >= lastLiveRenderAt && nowMs - lastLiveRenderAt < 60000) return;
+            render(cached, nowMs);
         }
 
         // 只按需读取当天记录，不进入每秒的 updateDisplay。
@@ -29342,7 +29395,8 @@ window.__setTomatoFloatState = function (payload) {
                 const records = await loadHistoryRangeRecords(startMs, endMs);
                 if (request !== revision || !widget.isConnected) return;
                 const visible = HistoryRepository.displayView(records, { includeShort: userSettings.hideShortRecords === false });
-                cached = { today, ...getDailyGoalProgress(filterVisibleHistory(visible), today) };
+                const rows = filterVisibleHistory(visible);
+                cached = { today, records: rows, ...getDailyGoalProgress(rows, today) };
                 render(cached);
             } catch (e) {
                 if (request !== revision) return;
@@ -29356,7 +29410,7 @@ window.__setTomatoFloatState = function (payload) {
             // 挂载到 body，避免被状态栏裁剪；离开后异步返回的结果不会重新打开提示。
             tip.style.visibility = 'hidden';
             document.body.appendChild(tip);
-            if (!ring.hidden && cached?.today === formatDateKey(new Date())) render(cached);
+            if (!ring.hidden && cached?.today === formatDateKey(new Date())) updateLive(true);
             else refresh();
         };
         display.onmouseleave = () => {
@@ -29366,6 +29420,7 @@ window.__setTomatoFloatState = function (payload) {
         const listener = EventManager.add(window, 'tomato:history-updated', refresh);
         return {
             refresh,
+            updateLive,
             dispose() {
                 ++revision;
                 clearTimeout(midnightTimer);

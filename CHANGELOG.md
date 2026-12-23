@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.5.7更新内容
+
+- **专注目标圆环实时更新**
+  - 今日目标进度现在会合计已保存的专注记录和当前正在进行的专注片段。番茄钟和正计时进行中，圆环和悬浮详情每分钟更新进度，无需等待本次专注结束。
+  - 暂停和休息期间不增加进度；历史统计仍按已保存的记录计算。
+
+### English
+
+- **Live focus goal ring**
+  - Today's goal now includes saved focus records together with the current focus segment. During Pomodoro and stopwatch focus, the ring and hover details update every minute without waiting for the session to end.
+  - Paused time and breaks do not add progress, and History statistics still use saved records.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.5.6更新内容
 
 - 修复任务提醒点击「完成」后有时提示标记失败、需要重新保存提醒才能完成的问题。提醒刚更新时，现在会自动使用最新状态重试一次，无需重新保存，也不会误标记已更换的时段或下一期任务。
@@ -9,9 +24,6 @@
 
 - Fixed clicking **Done** on a task reminder sometimes reporting that it could not be marked complete until the reminder was saved again. Dock Tomato now retries once with the latest reminder state, without re-saving, and won't mark another time slot or the next task occurrence by mistake.
 - Fixed repeated task-attribute sync attempts and pending-update notices after a linked block was deleted at the end of a timer session. Dock Tomato now stops retrying and keeps the focus record.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.5.5更新内容
 
