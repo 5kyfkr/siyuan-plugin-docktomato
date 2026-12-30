@@ -6,14 +6,20 @@ Dock Tomato is a Pomodoro timer and focus stopwatch for SiYuan. Start from the s
 
 ![Dock Tomato preview](preview.png)
 
+## 2.5.8 Release notes
+
+- **More reliable recurring task reminders**
+  - Fixed recurring task reminders sometimes reporting that they could not be marked complete while Task Horizon was loading, reloading, or advancing to a new occurrence. Dock Tomato now waits for the reminder bridge to become ready and retries with the latest state without completing the next occurrence by mistake.
+  - Fixed undoing a completed **Follow task** reminder sometimes reporting failure until Task Horizon was opened. Undo now waits for the restore bridge to become ready and retries once with the latest reminder context. A task that has already been restored is reported as successful even if its local receipt is cleaned up in the background.
+
+<details>
+<summary>Previous updates (click to expand)</summary>
+
 ## 2.5.7 Release notes
 
 - **Live focus goal ring**
   - Today's goal now includes saved focus records together with the current focus segment. During Pomodoro and stopwatch focus, the ring and hover details update every minute without waiting for the session to end.
   - Paused time and breaks do not add progress, and History statistics still use saved records.
-
-<details>
-<summary>Previous updates (click to expand)</summary>
 
 ## 2.5.6 Release notes
 

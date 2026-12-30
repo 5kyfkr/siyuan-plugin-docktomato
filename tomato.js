@@ -41364,6 +41364,28 @@ window.__setTomatoFloatState = function (payload) {
         r.reminderScheduleRevision || r.scheduleUpdatedAt || '', r.taskId || '',
         (r.times || []).map(time => __parseTime(time)?.key).filter(Boolean).sort(),
     ]);
+    const __parseReminderBinding = (value) => {
+        if (Array.isArray(value)) return value;
+        try {
+            const parsed = JSON.parse(String(value || ''));
+            return Array.isArray(parsed) ? parsed : null;
+        } catch (e) {
+            return null;
+        }
+    };
+    const __sameReminderStableIdentity = (leftInput, rightInput) => {
+        const left = __parseReminderBinding(leftInput);
+        const right = __parseReminderBinding(rightInput);
+        if (!left || !right) return false;
+        // Revision and time slots are checked separately for receipt repair.
+        return [0, 1, 2, 4].every(index => String(left[index] ?? '') === String(right[index] ?? ''));
+    };
+    const __sameReminderRepairIdentity = (leftInput, rightInput) => {
+        const left = __parseReminderBinding(leftInput);
+        const right = __parseReminderBinding(rightInput);
+        return !!left && !!right && __sameReminderStableIdentity(left, right)
+            && JSON.stringify(left[5] || []) === JSON.stringify(right[5] || []);
+    };
     const __getReminderActionContext = (r) => ({
         reminderBinding: __reminderBinding(r), scheduleSignature: __getReminderScheduleSignature(r),
         taskOccurrenceId: __getReminderRepeatMode(r) === REMINDER_REPEAT_MODE_FOLLOW_TASK ? __getFollowTaskOccurrenceId(r) : '',
@@ -41424,13 +41446,32 @@ window.__setTomatoFloatState = function (payload) {
         }
     };
 
+    const __waitForTaskHorizonReminderBridge = async (capability = 'completionReceipt', timeoutMs = 4000) => {
+        const read = () => getTaskHorizonSharedApi()?.reminderBridge || null;
+        let bridge = read();
+        if (bridge?.capabilities?.[capability] === true) return bridge;
+        // The Task Horizon host publishes its plugin instance before its main
+        // runtime finishes loading. Wait for that runtime instead of turning a
+        // click during startup or hot reload into a permanent "mark failed".
+        if (!globalThis.__taskHorizonPluginInstance || typeof setTimeout !== 'function') return bridge;
+        const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+        while (Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            bridge = read();
+            if (bridge?.capabilities?.[capability] === true) return bridge;
+        }
+        return read();
+    };
+
     const __completeFollowReminderThroughTask = async (blockId, reminder, dateKey, timeKey, options = {}) => {
-        const bridge = getTaskHorizonSharedApi()?.reminderBridge;
+        const bridge = await __waitForTaskHorizonReminderBridge();
         if (bridge?.capabilities?.completionReceipt !== true) return false;
         const taskOccurrenceId = options.taskOccurrenceId || __getFollowTaskOccurrenceId(reminder);
         const repairOnly = !__sameFollowTaskRound(taskOccurrenceId, __getFollowTaskOccurrenceId(reminder));
         const binding = __reminderBinding(reminder);
-        if (reminder.enabled === false || (options.reminderBinding && options.reminderBinding !== binding)) return false;
+        if (reminder.enabled === false || (options.reminderBinding && (repairOnly
+            ? !__sameReminderRepairIdentity(options.reminderBinding, binding)
+            : options.reminderBinding !== binding))) return false;
         if (!repairOnly && (!__matchesReminderAction(reminder, options) || !__isScheduledReminderSlot(reminder, dateKey, timeKey)
             || __getReminderExcludedSet(reminder).has(__reminderOccurrenceKey(dateKey, timeKey)))) return false;
         const occurrenceKey = __reminderOccurrenceKey(dateKey, timeKey);
@@ -41448,9 +41489,12 @@ window.__setTomatoFloatState = function (payload) {
         if ((repairOnly && completion.outcome !== 'alreadyApplied')
             || (completion.occurrenceId && !__sameFollowTaskRound(taskOccurrenceId, completion.occurrenceId))
             || (completion.previousDates?.completionTime && completion.previousDates.completionTime !== dateKey)) return false;
-        return __withReminderOccurrenceMutation(blockId, async () => {
+        const receiptSaved = await __withReminderOccurrenceMutation(blockId, async () => {
             const latest = await getBlockReminder(blockId);
-            if (!latest || latest.enabled === false || binding !== __reminderBinding(latest)) return false;
+            const latestBinding = latest ? __reminderBinding(latest) : '';
+            if (!latest || latest.enabled === false || (repairOnly
+                ? !__sameReminderRepairIdentity(binding, latestBinding)
+                : binding !== latestBinding)) return false;
             const times = Array.from(new Set((reminder.times || [timeKey]).map(value => __parseTime(value)?.key).filter(Boolean)));
             const existing = latest.completedOccurrences || [];
             if (completion.completionId && existing.some(entry => entry.completionId === completion.completionId)) return true;
@@ -41467,6 +41511,15 @@ window.__setTomatoFloatState = function (payload) {
             }, { expectedReminder: latest });
             return saved;
         });
+        if (!receiptSaved) {
+            // The task history is authoritative. A reminder receipt can be
+            // replayed on the next load, but its write failure must not turn a
+            // committed task completion into a "mark failed" result.
+            try { options.onTaskCompletionCommitted?.(); } catch (e) {}
+            try { refreshReminderDockPanel(); } catch (e) {}
+            try { updateReminderBadge(); } catch (e) {}
+        }
+        return receiptSaved;
     };
 
     const __markReminderOccurrenceCompleted = async (blockId, dateKey, timeKey, options = {}) => {
@@ -41557,10 +41610,7 @@ window.__setTomatoFloatState = function (payload) {
         if (!Array.isArray(before) || !Array.isArray(after)) return null;
         // Keep the same reminder instance and mode. Schedule revision and time
         // slots are allowed to differ because the fresh reminder re-validates them.
-        if (String(before[0] ?? '') !== String(after[0] ?? '')
-            || String(before[1] ?? '') !== String(after[1] ?? '')
-            || String(before[2] ?? '') !== String(after[2] ?? '')
-            || String(before[4] ?? '') !== String(after[4] ?? '')) return null;
+        if (!__sameReminderStableIdentity(before, after)) return null;
         const repeatMode = __getReminderRepeatMode(latest);
         if (repeatMode === REMINDER_REPEAT_MODE_FOLLOW_TASK) {
             if (!opts.taskOccurrenceId) return null;
@@ -41600,26 +41650,30 @@ window.__setTomatoFloatState = function (payload) {
     async function __completeReminderOccurrenceFromUi(blockId, dateKey, timeKey, options) {
         let ok = false;
         let duplicateCompletion = false;
+        let taskCompletionCommitted = false;
+        const onTaskCompletionCommitted = () => { taskCompletionCommitted = true; };
         try {
             ok = await __markReminderOccurrenceCompleted(blockId, dateKey, timeKey, {
                 ...options,
                 onDuplicateCompletion: () => { duplicateCompletion = true; },
+                onTaskCompletionCommitted,
             });
         } catch {}
-        if (!ok && !duplicateCompletion) {
+        if (!ok && !duplicateCompletion && !taskCompletionCommitted) {
             try {
                 const retry = await __getReminderCompletionRetryPlan(blockId, dateKey, timeKey, options);
                 if (retry) {
                     ok = await __markReminderOccurrenceCompleted(blockId, retry.dateKey, retry.timeKey, {
                         ...retry.options,
                         onDuplicateCompletion: () => { duplicateCompletion = true; },
+                        onTaskCompletionCommitted,
                     });
                 }
             } catch {}
         }
         if (duplicateCompletion) showMiniToast(__tt("timer.sameDayReminderCompletionRecorded"), 3000);
-        else showMiniToast(ok ? __tt("timer.markedComplete") : __tt("timer.couldNotMarkComplete"));
-        return ok;
+        else showMiniToast(ok || taskCompletionCommitted ? __tt("timer.markedComplete") : __tt("timer.couldNotMarkComplete"));
+        return ok || taskCompletionCommitted;
     }
 
     const __deleteReminderOccurrence = (blockId, dateKey, timeKey, options = {}) => __withReminderOccurrenceMutation(blockId, async () => {
@@ -41704,7 +41758,9 @@ window.__setTomatoFloatState = function (payload) {
     const __restoreFollowTaskReminderCompletion = async (blockId, reminder, ownerInput) => {
         const owner = __normalizeReminderTaskCompletionOwner(ownerInput);
         if (!owner || __getReminderRepeatMode(reminder) !== REMINDER_REPEAT_MODE_FOLLOW_TASK) return false;
-        const bridge = typeof getTaskHorizonSharedApi === 'function' ? getTaskHorizonSharedApi()?.reminderBridge : null;
+        const bridge = typeof __waitForTaskHorizonReminderBridge === 'function'
+            ? await __waitForTaskHorizonReminderBridge('restoreCompletion')
+            : (typeof getTaskHorizonSharedApi === 'function' ? getTaskHorizonSharedApi()?.reminderBridge : null);
         if (owner.completionId && bridge?.capabilities?.restoreCompletion === true) {
             const result = await bridge.restoreCompletion({ taskId: owner.taskId || reminder.taskId || blockId, blockId, owner });
             return result?.ok === true;
@@ -41759,7 +41815,9 @@ window.__setTomatoFloatState = function (payload) {
             // A task-owned completion may have no remaining slot receipt. Revalidate
             // its identity and capability, then restore outside the reminder lock.
             if (!followed?.taskRepeatRule?.enabled || __getReminderRepeatMode(followed) !== REMINDER_REPEAT_MODE_FOLLOW_TASK) return false;
-            const bridge = typeof getTaskHorizonSharedApi === 'function' ? getTaskHorizonSharedApi()?.reminderBridge : null;
+            const bridge = typeof __waitForTaskHorizonReminderBridge === 'function'
+                ? await __waitForTaskHorizonReminderBridge('restoreCompletion')
+                : (typeof getTaskHorizonSharedApi === 'function' ? getTaskHorizonSharedApi()?.reminderBridge : null);
             if (!bridge?.capabilities?.restoreCompletion || !bridge.capabilities.getFollowCompletionHistory) return false;
             const taskId = followed.taskId || blockId;
             try {
@@ -41770,6 +41828,9 @@ window.__setTomatoFloatState = function (payload) {
                 const latest = await __withReminderOccurrenceMutation(blockId, () => getBlockReminder(blockId));
                 if (!__matchesReminderAction(latest, options) || __reminderBinding(latest) !== __reminderBinding(followed)) return false;
                 const result = await bridge.restoreCompletion({ taskId, blockId, owner: record });
+                if (result?.ok === true) {
+                    try { options.onTaskCompletionRestored?.(); } catch (e) {}
+                }
                 return result?.ok === true;
             } catch (e) { return false; }
         }
@@ -41784,6 +41845,7 @@ window.__setTomatoFloatState = function (payload) {
             // to remove its linked reminder records.
             try {
                 if (!await __restoreFollowTaskReminderCompletion(blockId, followed, owner)) return false;
+                try { options.onTaskCompletionRestored?.(); } catch (e) {}
                 return __restoreReminderTaskCompletion(blockId, { restoredCompletionId: owner.completionId });
             } catch (e) { return false; }
         }
@@ -41861,6 +41923,39 @@ window.__setTomatoFloatState = function (payload) {
         }
         return ok;
     };
+
+    async function __unmarkReminderOccurrenceFromUi(blockId, dateKey, timeKey, options) {
+        let ok = false;
+        let taskCompletionRestored = false;
+        const markRestored = () => { taskCompletionRestored = true; };
+        try {
+            ok = await __unmarkReminderOccurrenceCompleted(blockId, dateKey, timeKey, {
+                ...options,
+                onTaskCompletionRestored: markRestored,
+            });
+        } catch (e) {}
+        if (!ok && !taskCompletionRestored) {
+            try {
+                const latest = await getBlockReminder(blockId);
+                if (latest?.enabled !== false && (!options?.reminderBinding
+                    || __sameReminderStableIdentity(options.reminderBinding, __reminderBinding(latest)))) {
+                    const fresh = __getReminderActionContext(latest);
+                    // Keep the selected historical occurrence identity. Only the
+                    // reminder binding and schedule signature may have moved on.
+                    ok = await __unmarkReminderOccurrenceCompleted(blockId, dateKey, timeKey, {
+                        ...options,
+                        reminderBinding: fresh.reminderBinding,
+                        scheduleSignature: fresh.scheduleSignature,
+                        onTaskCompletionRestored: markRestored,
+                    });
+                }
+            } catch (e) {}
+        }
+        showMiniToast(ok || taskCompletionRestored ? __tt("timer.undone") : __tt("timer.undofailed"));
+        try { __invalidateReminderDockCache(); } catch (e) {}
+        try { refreshReminderDockPanel(); } catch (e) {}
+        return ok || taskCompletionRestored;
+    }
 
     const isRemindersGloballyEnabled = () => {
         try {
@@ -47230,9 +47325,7 @@ window.__setTomatoFloatState = function (payload) {
             refs.undoBtn.title = refs.undoBtn.disabled ? __tt("timer.aLaterOccurrenceHasAlreadyBeenCompletedAnEarlier") : __tt("timer.undodone");
             refs.undoBtn.onclick = async (event) => {
                 try { event.preventDefault(); event.stopPropagation(); } catch (e) {}
-                const ok = await __unmarkReminderOccurrenceCompleted(reminder.blockId, entry.dateKey, entry.timeKey, { ...__getReminderActionContext(reminder), occurrenceNumber: entry.occurrenceNumber, taskOccurrenceId: entry.taskOccurrenceId, completionId: entry.completionId, doneAt: entry.doneAt });
-                showMiniToast(ok ? __tt("timer.undone") : __tt("timer.undofailed"));
-                __invalidateReminderDockCache();
+                await __unmarkReminderOccurrenceFromUi(reminder.blockId, entry.dateKey, entry.timeKey, { ...__getReminderActionContext(reminder), occurrenceNumber: entry.occurrenceNumber, taskOccurrenceId: entry.taskOccurrenceId, completionId: entry.completionId, doneAt: entry.doneAt });
                 renderReminderDockList('time', false);
             };
         };

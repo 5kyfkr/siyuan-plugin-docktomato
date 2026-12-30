@@ -41,6 +41,21 @@ function makeHarness(initial, latest) {
             reminder.repeatMode, reminder.reminderScheduleRevision || reminder.scheduleUpdatedAt || '',
             reminder.taskId || '', Array.from(new Set(reminder.times || [])).sort(),
         ]),
+        __sameReminderStableIdentity: (leftInput, rightInput) => {
+            const parse = value => {
+                if (Array.isArray(value)) return value;
+                try {
+                    const parsed = JSON.parse(String(value || ''));
+                    return Array.isArray(parsed) ? parsed : null;
+                } catch (e) {
+                    return null;
+                }
+            };
+            const left = parse(leftInput);
+            const right = parse(rightInput);
+            return !!left && !!right
+                && [0, 1, 2, 4].every(index => String(left[index] ?? '') === String(right[index] ?? ''));
+        },
         __getReminderActionContext: reminder => ({
             reminderBinding: JSON.stringify([
                 reminder.blockId, reminder.reminderGeneration || reminder.createdAt || '',
@@ -132,6 +147,24 @@ test('a task that advanced to another round retries only the original receipt', 
     assert.equal(h.calls.length, 2);
     assert.equal(h.calls[1].options.taskOccurrenceId, 'round-1');
     assert.equal(h.calls[1].dateKey, '2026-12-22');
+});
+
+test('a committed task with a pending reminder receipt is shown as success', async () => {
+    const initial = {
+        blockId: 'task-1', taskId: 'task-1', repeatMode: 'followTaskRepeat', trigger: 'due', enabled: true,
+        times: ['09:00'], taskCompletionTime: '2026-12-22', reminderGeneration: 'generation-1',
+        reminderScheduleRevision: 'revision-1', signature: 'signature-1',
+        taskRepeatState: { occurrenceId: 'round-1' },
+    };
+    const h = makeHarness(initial, initial);
+    h.context.decide = (call) => {
+        call.options.onTaskCompletionCommitted?.();
+        return false;
+    };
+    const ok = await h.context.completeUi('task-1', '2026-12-22', '09:00', h.context.initialOptions);
+    assert.equal(ok, true, 'an authoritative task completion must not be reported as a failed click');
+    assert.equal(h.calls.length, 1, 'a committed task needs receipt repair, not another completion attempt');
+    assert.equal(h.notices.at(-1).message, 'timer.markedComplete');
 });
 
 test('a recreated or removed-slot reminder is not retried', async () => {

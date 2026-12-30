@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.5.8更新内容
+
+- **循环任务提醒联动更稳定**
+  - 修复任务管理器启动、重载或循环任务刚推进时，底栏番茄钟点击完成有时提示「标记失败」的问题。现在会等待联动就绪，并用最新状态自动重试，同时不会误完成下一期。
+  - 修复在「已完成」中撤销「跟随任务」提醒时偶尔需要打开任务管理器才能成功的问题。现在会自动刷新提醒状态并重试；任务已恢复后，不再因本地完成记录清理延迟而误报「撤销失败」。
+
+### English
+
+- **More reliable recurring task reminders**
+  - Fixed recurring task reminders sometimes reporting that they could not be marked complete while Task Horizon was loading, reloading, or advancing to a new occurrence. Dock Tomato now waits for the reminder bridge to become ready and retries with the latest state without completing the next occurrence by mistake.
+  - Fixed undoing a completed **Follow task** reminder sometimes reporting failure until Task Horizon was opened. Undo now waits for the restore bridge to become ready and retries once with the latest reminder context. A task that has already been restored is reported as successful even if its local receipt is cleaned up in the background.
+
+<details>
+<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
+
 ## 2.5.7更新内容
 
 - **专注目标圆环实时更新**
@@ -11,9 +26,6 @@
 - **Live focus goal ring**
   - Today's goal now includes saved focus records together with the current focus segment. During Pomodoro and stopwatch focus, the ring and hover details update every minute without waiting for the session to end.
   - Paused time and breaks do not add progress, and History statistics still use saved records.
-
-<details>
-<summary>历史版本更新 / Previous updates（点击展开 / click to expand）</summary>
 
 ## 2.5.6更新内容
 
